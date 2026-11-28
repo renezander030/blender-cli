@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { inflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -177,6 +178,27 @@ result["env_vector_linked"] = env.inputs["Vector"].is_linked`, '--blend', WORLD]
     assert.ok(layers.some(l => /Depth$/.test(l)), layers.join(','));
     bad(['render', '--blend', SCENE, '--out', join(WORK, 'p.png'), '--passes', 'z'], /\.exr/);
     bad(['render', '--blend', SCENE, '--out', OUT, '--passes', 'z,sparkle'], /sparkle/);
+  });
+
+  check('render --seed fixes Cycles noise so the same seed gives the same image', () => {
+    const SCENE = join(WORK, 'seed.blend');
+    good(['new', 'seed', '--save', SCENE]);
+    good(['add', 'monkey', '--name', 'Head', '--blend', SCENE, '--save', SCENE]);
+    const shot = (seed, name) => good(['render', '--blend', SCENE, '--out', join(WORK, name), '--engine', 'cycles', '--device', 'cpu',
+      '--samples', '2', '--denoise', 'off', '--threads', '2', '--res', '48x27', '--seed', String(seed)]).result;
+    const a = shot(7, 'seed-a.png'), b = shot(7, 'seed-b.png'), c = shot(8, 'seed-c.png');
+    assert.equal(a.seed, 7);
+    assert.equal(c.seed, 8);
+    // Pixel data only: Blender stamps each PNG with the date and render time.
+    const pixels = path => {
+      const buf = readFileSync(path); const idat = []; let o = 8;
+      while (o < buf.length) { const n = buf.readUInt32BE(o); if (buf.toString('latin1', o + 4, o + 8) === 'IDAT') idat.push(buf.subarray(o + 8, o + 8 + n)); o += 12 + n; }
+      return inflateSync(Buffer.concat(idat));
+    };
+    assert.ok(pixels(a.rendered).equals(pixels(b.rendered)), 'same seed, different pixels');
+    assert.ok(!pixels(a.rendered).equals(pixels(c.rendered)), 'different seed, same pixels');
+    bad(['render', '--blend', SCENE, '--out', join(WORK, 'seed-w.png'), '--engine', 'workbench', '--seed', '3'], /Cycles/);
+    bad(['render', '--blend', SCENE, '--out', join(WORK, 'seed-x.png'), '--engine', 'cycles', '--seed', '-2'], /--seed/);
   });
 } finally {
   console.log(`\n${passed} passed, ${failed} failed`);
