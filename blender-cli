@@ -817,6 +817,16 @@ if PARAMS.get("pack"): env_node.image.pack()
 out_node = nt.nodes.new("ShaderNodeOutputWorld")
 nt.links.new(env_node.outputs["Color"], bg.inputs["Color"])
 nt.links.new(bg.outputs["Background"], out_node.inputs["Surface"])
+bg.inputs["Strength"].default_value = float(PARAMS.get("strength", 1.0))
+_rot = float(PARAMS.get("rotation", 0.0))
+if _rot:
+    _coord = nt.nodes.new("ShaderNodeTexCoord")
+    _map = nt.nodes.new("ShaderNodeMapping")
+    _map.inputs["Rotation"].default_value[2] = math.radians(_rot)
+    nt.links.new(_coord.outputs["Generated"], _map.inputs["Vector"])
+    nt.links.new(_map.outputs["Vector"], env_node.inputs["Vector"])
+result["world_strength"] = bg.inputs["Strength"].default_value
+result["world_rotation_deg"] = _rot
 result["world"] = w.name
 result["hdri_image"] = PARAMS["path"]
 result["packed"] = bool(PARAMS.get("pack"))`;
@@ -1798,8 +1808,20 @@ _meta(result, sc)`;
 // Haven asset by id (model -> imported, hdri -> world environment, texture ->
 // wired PBR material). Reports what arrived so the agent can verify.
 commands.import = async (args, ctx) => {
-  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'type', 'res', 'maps', 'batch', ...COMMON_FLAGS]);
+  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'type', 'res', 'maps', 'batch', 'strength', 'rotation', ...COMMON_FLAGS]);
   const src = positional[0];
+  // World lighting for an HDRI: --strength (>= 0) and --rotation (degrees about Z).
+  const world = {};
+  if (flags.strength !== undefined) {
+    const v = Number(flags.strength);
+    if (flags.strength === true || !Number.isFinite(v) || v < 0) fail({ error: `invalid --strength: ${flags.strength} (a number >= 0)` }, ctx);
+    world.strength = v;
+  }
+  if (flags.rotation !== undefined) {
+    const v = Number(flags.rotation);
+    if (flags.rotation === true || !Number.isFinite(v)) fail({ error: `invalid --rotation: ${flags.rotation} (degrees about the Z axis)` }, ctx);
+    world.rotation = v;
+  }
   if (flags.batch) {
     const files = batchFiles(flags.batch, ctx);
     const r = runBlender(MULTI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { files, allow_empty: !!flags['allow-empty'] }, flags });
@@ -1822,7 +1844,8 @@ commands.import = async (args, ctx) => {
     catch (e) {
       fail({ error: e.message, hint: 'check the asset id on https://polyhaven.com, --type hdri|texture|model, --res 1k|2k|4k' }, ctx);
     }
-    const r = dl.kind === 'hdri' ? runBlender(HDRI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { path: dl.main, pack: !!flags.pack }, flags })
+    if (dl.kind !== 'hdri' && Object.keys(world).length) fail({ error: '--strength and --rotation apply to an HDRI import (.hdr, .exr or --type hdri)' }, ctx);
+    const r = dl.kind === 'hdri' ? runBlender(HDRI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { path: dl.main, pack: !!flags.pack, ...world }, flags })
       : dl.kind === 'model' ? runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: dl.main, pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags })
       : runBlender(TEXTURE_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { maps: dl.maps, material_name: assetId, pack: !!flags.pack }, flags });
     if (r.ok) r.result = { ...(r.result || {}), asset_id: assetId, asset_type: dl.kind, resolution: res,
@@ -1835,8 +1858,10 @@ commands.import = async (args, ctx) => {
     fail({ error: `asset file not found: ${src || '(none given)'}`, usage: 'blender-cli import <asset-file | polyhaven:id> [--blend f] [--save f] [--type hdri|texture|model] [--res 1k|2k|4k]' }, ctx);
   }
   const localExt = src.toLowerCase().split('.').pop();
-  const r = (flags.type === 'hdri' || ['hdr', 'exr'].includes(localExt))
-    ? runBlender(HDRI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { path: resolve(src), pack: !!flags.pack }, flags })
+  const hdri = flags.type === 'hdri' || ['hdr', 'exr'].includes(localExt);
+  if (!hdri && Object.keys(world).length) fail({ error: '--strength and --rotation apply to an HDRI import (.hdr, .exr or --type hdri)' }, ctx);
+  const r = hdri
+    ? runBlender(HDRI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { path: resolve(src), pack: !!flags.pack, ...world }, flags })
     : runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: resolve(src), pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags });
   reply(r, ctx);
 };
@@ -3075,9 +3100,9 @@ const COMMAND_SPECS = [
   { name: 'material', effects: ['scene'], usage: 'blender-cli material <object> [--name M] [--color r,g,b|#hex] [--roughness 0..1] [--metallic 0..1] [--alpha 0..1] [--emission r,g,b|#hex] [--emission-strength N] [--blend f] [--save f]',
     flags: [...BLEND_FLAGS, FL('name', 'M', 'material name (created if missing)'), FL('color', 'r,g,b|#hex', 'base colour'), FL('roughness', '0..1', 'roughness'), FL('metallic', '0..1', 'metallic'), FL('alpha', '0..1', 'alpha'), FL('emission', 'r,g,b|#hex', 'emission colour'), FL('emission-strength', 'N', 'emission strength'), DIFF_FLAG],
     summary: 'Create or update a Principled BSDF material and assign it to a named object, using the 4.0+ socket names with fallbacks.' },
-  { name: 'import', effects: ['scene', 'network'], usage: 'blender-cli import <file | polyhaven:id> [--blend f] [--save f] [--type hdri|texture|model] [--res 1k|2k|4k] [--maps a,b] [--pack] | import --batch "assets/*.glb"',
-    flags: [...BLEND_FLAGS, FL('type', 'kind', 'Poly Haven asset kind'), FL('res', 'res', 'Poly Haven resolution'), FL('maps', 'a,b', 'download only matching texture maps'), FL('pack', null, 'pack downloaded images into the saved .blend'), FL('batch', 'glob', 'gather many files into one scene'), FL('allow-empty', null, 'accept a file that adds no objects'), DIFF_FLAG],
-    summary: 'Import local assets or fetch Poly Haven assets; reports the arrived objects with their parents and roots, and fails when an import adds nothing.' },
+  { name: 'import', effects: ['scene', 'network'], usage: 'blender-cli import <file | polyhaven:id> [--blend f] [--save f] [--type hdri|texture|model] [--res 1k|2k|4k] [--maps a,b] [--pack] [--strength N] [--rotation deg] | import --batch "assets/*.glb"',
+    flags: [...BLEND_FLAGS, FL('type', 'kind', 'Poly Haven asset kind'), FL('res', 'res', 'Poly Haven resolution'), FL('maps', 'a,b', 'download only matching texture maps'), FL('pack', null, 'pack downloaded images into the saved .blend'), FL('strength', 'N', 'HDRI: world light strength (default 1)'), FL('rotation', 'deg', 'HDRI: turn the environment about Z'), FL('batch', 'glob', 'gather many files into one scene'), FL('allow-empty', null, 'accept a file that adds no objects'), DIFF_FLAG],
+    summary: 'Import local assets or fetch Poly Haven assets; reports the arrived objects with their parents and roots, armatures and actions, and fails when an import adds nothing. An HDRI becomes the world, with optional strength and rotation.' },
   { name: 'generate', effects: ['network', 'files', 'scene'], usage: 'blender-cli generate "<prompt>" | generate --image ref.png [--out f.glb] [--import] [--pack] [--allow-empty] [--blend f] [--save f] [--wait sec] [--backend meshy]',
     flags: [...BLEND_FLAGS, FL('out', 'path', 'GLB to write'), FL('import', null, 'import the result into the scene'), FL('pack', null, 'with --import: pack images into the saved .blend'), FL('allow-empty', null, 'with --import: accept a file that adds no objects'), FL('wait', 'sec', 'polling budget'), FL('image', 'path', 'image-to-3D reference'), FL('backend', 'name', 'generation backend (meshy)')],
     summary: 'Text- or image-to-3D via Meshy (needs MESHY_API_KEY); downloads the GLB, optionally imports it.' },

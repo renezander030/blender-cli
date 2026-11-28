@@ -5,6 +5,7 @@
 - `--factory-startup` on every Blender-running command (or `BLENDER_CLI_FACTORY_STARTUP=1`) ignores the user's preferences, startup file and enabled add-ons for one call; results report `factory_startup`.
 
 - `import` (single and `--batch`) reports each arriving armature with its bone count and names, and every action the file brought with its frame range; a rig-only file reports no actions.
+- An HDRI import (`.hdr`, `.exr`, `polyhaven:<id> --type hdri`) takes `--strength N` and `--rotation <degrees about Z>` and reports `world_strength` and `world_rotation_deg`.
 
 ### Changed
 - Scripts stored in an opened `.blend` (registered text blocks, Python drivers) no longer run when Blender's Auto Run preference is on; `--autoexec` or `BLENDER_CLI_AUTOEXEC=1` allows them for a trusted file, and results report `script_autoexec`.

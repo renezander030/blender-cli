@@ -120,6 +120,33 @@ bpy.ops.export_scene.gltf(filepath=${JSON.stringify(RIG_GLB)}, export_format="GL
     assert.equal(bare.armatures[0].bones, 3);
     assert.deepEqual(bare.actions, []);
   });
+
+  check('an HDRI import sets world strength and rotation', () => {
+    const HDR = join(WORK, 'sky.hdr'), WORLD = join(WORK, 'world.blend');
+    blenderDirect(`import bpy
+img = bpy.data.images.new("sky", 16, 8, float_buffer=True)
+img.pixels = [v for i in range(16 * 8) for v in ((i % 16) / 16.0, 0.5, 1.0, 1.0)]
+img.filepath_raw = ${JSON.stringify(HDR)}
+img.file_format = "HDR"
+img.save()
+`);
+    const r = good(['import', HDR, '--strength', '2.5', '--rotation', '90', '--save', WORLD]).result;
+    assert.equal(r.world_strength, 2.5);
+    assert.equal(r.world_rotation_deg, 90);
+    const probe = good(['exec', `import math
+nt = bpy.context.scene.world.node_tree
+bg = [n for n in nt.nodes if n.type == "BACKGROUND"][0]
+mp = [n for n in nt.nodes if n.type == "MAPPING"][0]
+env = [n for n in nt.nodes if n.type == "TEX_ENVIRONMENT"][0]
+result["strength"] = bg.inputs["Strength"].default_value
+result["rotation_z"] = round(math.degrees(mp.inputs["Rotation"].default_value[2]), 4)
+result["env_vector_linked"] = env.inputs["Vector"].is_linked`, '--blend', WORLD]).result;
+    assert.equal(probe.strength, 2.5);
+    assert.equal(probe.rotation_z, 90);
+    assert.equal(probe.env_vector_linked, true);
+    bad(['import', HDR, '--strength', '-1'], /--strength/);
+    bad(['import', HDR, '--rotation', 'east'], /--rotation/);
+  });
 } finally {
   console.log(`\n${passed} passed, ${failed} failed`);
   rmSync(WORK, { recursive: true, force: true });
