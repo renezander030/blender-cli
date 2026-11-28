@@ -200,6 +200,20 @@ result["env_vector_linked"] = env.inputs["Vector"].is_linked`, '--blend', WORLD]
     bad(['render', '--blend', SCENE, '--out', join(WORK, 'seed-w.png'), '--engine', 'workbench', '--seed', '3'], /Cycles/);
     bad(['render', '--blend', SCENE, '--out', join(WORK, 'seed-x.png'), '--engine', 'cycles', '--seed', '-2'], /--seed/);
   });
+
+  check('render reports colour management and --view-transform sets it', () => {
+    const SCENE = join(WORK, 'colour.blend');
+    good(['new', 'colour', '--save', SCENE]);
+    good(['add', 'cube', '--name', 'Box', '--blend', SCENE, '--save', SCENE]);
+    const base = ['render', '--blend', SCENE, '--engine', 'workbench', '--res', '32x18'];
+    const plain = good([...base, '--out', join(WORK, 'cm-a.png')]).result.color_management;
+    for (const key of ['display_device', 'view_transform', 'look', 'exposure', 'gamma']) assert.ok(key in plain, `${key} missing`);
+    const std = good([...base, '--out', join(WORK, 'cm-b.png'), '--view-transform', 'Standard']).result.color_management;
+    assert.equal(std.view_transform, 'Standard');
+    const stored = good(['exec', 'result["vt"] = bpy.context.scene.view_settings.view_transform', '--blend', SCENE]).result.vt;
+    assert.equal(stored, plain.view_transform, 'render changed the saved scene');
+    bad([...base, '--out', join(WORK, 'cm-c.png'), '--view-transform', 'Sunset'], /Standard/);
+  });
 } finally {
   console.log(`\n${passed} passed, ${failed} failed`);
   rmSync(WORK, { recursive: true, force: true });

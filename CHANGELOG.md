@@ -8,6 +8,7 @@
 - An HDRI import (`.hdr`, `.exr`, `polyhaven:<id> --type hdri`) takes `--strength N` and `--rotation <degrees about Z>` and reports `world_strength` and `world_rotation_deg`.
 - `render --passes z,normal,object_index,...` writes a still `.exr` as multilayer with those passes, reads the file back and reports which layer carries each pass; a pass the engine did not write is an error. Works with the 4.x single-part and 5.x multi-part files.
 - `render --seed N` fixes the Cycles noise seed, so the same settings give the same pixels; Cycles renders report `seed` and `animated_seed`.
+- Renders report `color_management` (display device, view transform, look, exposure, gamma, curves), so two renders that differ in brightness can be told apart by settings; `render --view-transform <name>` sets it for one render and lists the valid names when it is wrong.
 
 ### Changed
 - Scripts stored in an opened `.blend` (registered text blocks, Python drivers) no longer run when Blender's Auto Run preference is on; `--autoexec` or `BLENDER_CLI_AUTOEXEC=1` allows them for a trusted file, and results report `script_autoexec`.

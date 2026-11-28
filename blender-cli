@@ -1703,6 +1703,11 @@ if sc.render.engine == "CYCLES":
             raise RuntimeError("--denoise on was requested but this Blender build has no denoiser (no OpenImageDenoise support); re-run with --denoise off")
         sc.cycles.use_denoising = False
         result["denoise"] = "off (auto: this Blender build has no OpenImageDenoise support)"
+if PARAMS.get("view_transform"):
+    try:
+        sc.view_settings.view_transform = PARAMS["view_transform"]
+    except TypeError as _e:
+        raise RuntimeError("--view-transform " + PARAMS["view_transform"] + " is not available for display " + sc.display_settings.display_device + ": " + str(_e).split(" not found in ")[-1])
 if PARAMS.get("seed") is not None:
     if sc.render.engine != "CYCLES": raise RuntimeError("--seed applies to Cycles (engine is " + sc.render.engine + ")")
     sc.cycles.seed = int(PARAMS["seed"])
@@ -1726,6 +1731,9 @@ def _meta(result, sc):
         _ee, _a = _eevee_samples_attr(sc)
         if _ee is not None: result["samples"] = getattr(_ee, _a)
     if _used is not None: result["device"] = _used
+    _vs = sc.view_settings
+    result["color_management"] = {"display_device": sc.display_settings.display_device, "view_transform": _vs.view_transform,
+        "look": _vs.look, "exposure": round(_vs.exposure, 6), "gamma": round(_vs.gamma, 6), "use_curve_mapping": _vs.use_curve_mapping}
     if sc.render.threads_mode == "FIXED": result["threads"] = sc.render.threads`;
 
 // `blender-cli render [--blend f] --out preview.png` — single-frame preview,
@@ -1733,7 +1741,7 @@ def _meta(result, sc):
 // PNG sequence. Result JSON carries engine/resolution/samples/duration/bytes so
 // the agent can verify the render without a second round-trip.
 commands.render = async (args, ctx) => {
-  const { flags } = fdn.parseArgs(args, ['blend', 'out', 'frame', 'frames', 'fps', 'samples', 'res', 'engine', 'device', 'denoise', 'threads', 'batch', 'ext', 'accept', 'receipt', 'manifest', 'passes', 'seed', ...COMMON_FLAGS]);
+  const { flags } = fdn.parseArgs(args, ['blend', 'out', 'frame', 'frames', 'fps', 'samples', 'res', 'engine', 'device', 'denoise', 'threads', 'batch', 'ext', 'accept', 'receipt', 'manifest', 'passes', 'seed', 'view-transform', ...COMMON_FLAGS]);
   const animation = !!flags.animation;
   const out = resolve(flags.out || join(process.cwd(), animation ? 'preview.mp4' : 'preview.png'));
   let passes = null;
@@ -1747,6 +1755,7 @@ commands.render = async (args, ctx) => {
   if (flags.threads !== undefined && !(Number.isInteger(Number(flags.threads)) && Number(flags.threads) > 0)) {
     fail({ error: `invalid --threads: ${flags.threads} (a positive integer)` }, ctx);
   }
+  if (flags['view-transform'] === true) fail({ error: 'missing value for --view-transform (e.g. Standard, AgX, Filmic)' }, ctx);
   if (flags.seed !== undefined && !(flags.seed !== true && /^\d+$/.test(String(flags.seed)) && Number(flags.seed) <= 2147483647)) {
     fail({ error: `invalid --seed: ${flags.seed} (a whole number from 0 to 2147483647)` }, ctx);
   }
@@ -1755,6 +1764,7 @@ commands.render = async (args, ctx) => {
     res: flags.res || null, engine: flags.engine || null, device: flags.device || null,
     samples: flags.samples ?? null, denoise: flags.denoise ?? null, threads: flags.threads ?? null,
     seed: flags.seed === undefined ? null : Number(flags.seed),
+    view_transform: typeof flags['view-transform'] === 'string' ? flags['view-transform'] : null,
     ...(passes ? { passes, pass_props: passes.map(x => RENDER_PASSES[x].prop) } : {}),
   };
   if ((flags.resume || flags.manifest) && !flags.batch) fail({ error: '--manifest and --resume require --batch' }, ctx);
@@ -3205,8 +3215,8 @@ const COMMAND_SPECS = [
   { name: 'export', effects: ['files'], usage: 'blender-cli export <out.glb|gltf|obj|fbx|stl|ply|usd> [--blend f] [--selected] [--no-verify] [--strict] [--animations on|off] | export <dir> --batch "b/*.blend" --format glb',
     flags: [BLEND_FLAGS[0], FL('selected', null, 'selected objects only'), FL('no-verify', null, 'skip the readback census'), FL('strict', null, 'degraded fidelity is exit 1'), FL('animations', 'on|off', 'write animation (default on)'), FL('batch', 'glob', 'one export per .blend'), FL('format', 'ext', 'batch output format'), FL('options', 'json|@file', 'format-specific options validated against live operator RNA'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],
     summary: 'Write the scene out, hash it, read it back and report format-aware fidelity across geometry, material slots, UVs, colour-channel variance, shape keys and animation.' },
-  { name: 'render', effects: ['files', 'process'], usage: 'blender-cli render [--blend f] --out p.png [--frame N] [--res WxH] [--engine E] [--device auto|cpu|cuda|optix|metal|hip|oneapi] [--threads N] [--samples N] [--denoise on|off] [--seed N] [--passes z,normal,...] [--detach] | render --animation --out clip.mp4 [--frames 1..48] [--fps 24] | render --batch "shots/*.blend" --out dir/',
-    flags: [BLEND_FLAGS[0], FL('out', 'path', 'image, video or sequence target'), FL('animation', null, 'render the frame range'), FL('frames', 'a..b', 'frame range'), FL('frame', 'N', 'still frame'), FL('res', 'WxH', 'output resolution'), FL('fps', 'N', 'animation frame rate'), FL('engine', 'name', 'cycles | eevee | workbench'), FL('device', 'name', 'auto picks the best GPU backend, else cpu'), FL('threads', 'N', 'fixed CPU thread count'), FL('samples', 'N', 'render samples'), FL('denoise', 'on|off', 'Cycles denoising'), FL('seed', 'N', 'Cycles noise seed; the same seed, samples and device give the same image'), FL('passes', 'a,b', 'still to a multilayer .exr with these passes, read back from the file: z mist normal position uv vector object_index material_index ao emission environment diffuse_color glossy_color'), FL('accept', 'spec', 'block unless the acceptance spec passes'), FL('receipt', 'path', 'acceptance receipt path'), FL('detach', null, 'background job; poll with job status'), FL('batch', 'glob', 'one render per .blend'), FL('ext', 'ext', 'batch output extension'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],
+  { name: 'render', effects: ['files', 'process'], usage: 'blender-cli render [--blend f] --out p.png [--frame N] [--res WxH] [--engine E] [--device auto|cpu|cuda|optix|metal|hip|oneapi] [--threads N] [--samples N] [--denoise on|off] [--seed N] [--view-transform T] [--passes z,normal,...] [--detach] | render --animation --out clip.mp4 [--frames 1..48] [--fps 24] | render --batch "shots/*.blend" --out dir/',
+    flags: [BLEND_FLAGS[0], FL('out', 'path', 'image, video or sequence target'), FL('animation', null, 'render the frame range'), FL('frames', 'a..b', 'frame range'), FL('frame', 'N', 'still frame'), FL('res', 'WxH', 'output resolution'), FL('fps', 'N', 'animation frame rate'), FL('engine', 'name', 'cycles | eevee | workbench'), FL('device', 'name', 'auto picks the best GPU backend, else cpu'), FL('threads', 'N', 'fixed CPU thread count'), FL('samples', 'N', 'render samples'), FL('denoise', 'on|off', 'Cycles denoising'), FL('seed', 'N', 'Cycles noise seed; the same seed, samples and device give the same image'), FL('view-transform', 'name', 'colour view transform for this render (Standard, AgX, Filmic, ...); results report color_management'), FL('passes', 'a,b', 'still to a multilayer .exr with these passes, read back from the file: z mist normal position uv vector object_index material_index ao emission environment diffuse_color glossy_color'), FL('accept', 'spec', 'block unless the acceptance spec passes'), FL('receipt', 'path', 'acceptance receipt path'), FL('detach', null, 'background job; poll with job status'), FL('batch', 'glob', 'one render per .blend'), FL('ext', 'ext', 'batch output extension'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],
     summary: 'Render a still, video or sequence with non-empty artifact proof, SHA-256, actual format/codec metadata, and an optional fail-closed acceptance gate.' },
   { name: 'job', effects: ['process'], usage: 'blender-cli job list | status <id> | wait <id> [--timeout sec] [--poll sec] [--stall-after sec] | cancel <id>',
     flags: [FL('timeout', 'sec', 'wait: give up (job keeps running)'), FL('poll', 'sec', 'wait: poll interval'), FL('stall-after', 'sec', 'wait: give up when Blender has written no output for this long')],
@@ -3392,7 +3402,7 @@ Usage: blender-cli <command> [args] [--blender <path>] [--timeout <sec>] [--addo
   export <out-dir> --batch "blends/*.blend" --format glb     one export per .blend
   render [--blend f] --out preview.png [--frame N] [--res 1280x720]
          [--engine cycles|eevee|workbench] [--device auto|cpu|cuda|optix|metal|hip|oneapi]
-         [--threads N] [--samples N] [--denoise on|off] [--seed N] [--passes a,b] [--accept spec.json] [--receipt f] [--detach]
+         [--threads N] [--samples N] [--denoise on|off] [--seed N] [--view-transform T] [--passes a,b] [--accept spec.json] [--receipt f] [--detach]
   render --animation --out clip.mp4 [--frames 1..48] [--fps 24] [...]  render the frame range
          (MP4/MOV/WEBM via Blender's ffmpeg, or a PNG sequence for any other --out)
   render --batch "shots/*.blend" --out renders/ [--ext png]  one render per .blend
