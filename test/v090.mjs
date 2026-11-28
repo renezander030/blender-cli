@@ -147,6 +147,37 @@ result["env_vector_linked"] = env.inputs["Vector"].is_linked`, '--blend', WORLD]
     bad(['import', HDR, '--strength', '-1'], /--strength/);
     bad(['import', HDR, '--rotation', 'east'], /--rotation/);
   });
+
+  // Every layer name in an OpenEXR header, single- or multi-part, read independently of the CLI.
+  function exrLayers(path) {
+    const b = readFileSync(path); let o = 8; const multipart = !!(b.readUInt32LE(4) & 0x1000); const layers = new Set();
+    const cstr = () => { const e = b.indexOf(0, o); const t = b.toString('latin1', o, e); o = e + 1; return t; };
+    for (;;) {
+      let any = false;
+      for (;;) {
+        const name = cstr(); if (!name) break; any = true;
+        const type = cstr(); const size = b.readInt32LE(o); o += 4; const end = o + size;
+        if (type === 'chlist') for (;;) { const c = cstr(); if (!c) break; layers.add(c.split('.').slice(0, -1).join('.')); o += 16; }
+        o = end;
+      }
+      if (!any || !multipart) break;
+    }
+    return [...layers];
+  }
+  check('render --passes writes the named passes into a multilayer EXR', () => {
+    const SCENE = join(WORK, 'passes.blend'), OUT = join(WORK, 'passes.exr');
+    good(['new', 'passes', '--save', SCENE]);
+    good(['add', 'cube', '--name', 'Box', '--blend', SCENE, '--save', SCENE]);
+    const r = good(['render', '--blend', SCENE, '--out', OUT, '--engine', 'cycles', '--samples', '1', '--denoise', 'off',
+      '--res', '32x18', '--passes', 'z,normal,object_index']).result;
+    assert.deepEqual(r.passes.requested, ['z', 'normal', 'object_index']);
+    assert.deepEqual(Object.keys(r.passes.written).sort(), ['normal', 'object_index', 'z']);
+    const layers = exrLayers(OUT);
+    for (const layer of Object.values(r.passes.written)) assert.ok(layers.includes(layer), `${layer} not in ${layers}`);
+    assert.ok(layers.some(l => /Depth$/.test(l)), layers.join(','));
+    bad(['render', '--blend', SCENE, '--out', join(WORK, 'p.png'), '--passes', 'z'], /\.exr/);
+    bad(['render', '--blend', SCENE, '--out', OUT, '--passes', 'z,sparkle'], /sparkle/);
+  });
 } finally {
   console.log(`\n${passed} passed, ${failed} failed`);
   rmSync(WORK, { recursive: true, force: true });
