@@ -2075,7 +2075,9 @@ def _geometry_payloads(objs):
         mesh = evaluated.to_mesh()
         try:
             if mesh and len(mesh.vertices):
-                geometry.append({"name": name, "type": evaluated.type, "vertices": len(mesh.vertices), "faces": len(mesh.polygons)})
+                mesh.calc_loop_triangles()
+                geometry.append({"name": name, "type": evaluated.type, "vertices": len(mesh.vertices), "faces": len(mesh.polygons),
+                    "triangles": len(mesh.loop_triangles)})
         finally: evaluated.to_mesh_clear()
     for o in objs: inspect(o.evaluated_get(deps), o.name)
     names = set(o.name for o in objs)
@@ -2117,6 +2119,7 @@ def _census(objs):
     return {"objects": len(objs), "meshes": len(meshes),
         "geometry_payloads": len(geometry), "evaluated_geometry": geometry,
         "evaluated_verts": sum(g["vertices"] for g in geometry),
+        "evaluated_triangles": sum(g["triangles"] for g in geometry),
         "verts": sum(len(o.data.vertices) for o in meshes),
         "faces": sum(len(o.data.polygons) for o in meshes),
         "loops": sum(len(o.data.loops) for o in meshes),
@@ -2204,7 +2207,7 @@ else: raise RuntimeError("unsupported format: ." + ext + " (glb gltf obj fbx stl
 
 _bytes = os.path.getsize(p)
 if _bytes <= 0: raise RuntimeError("export reported success but produced an empty artifact: " + p)
-result["exported"] = {"file": p, "format": ext, "bytes": _bytes, "objects": len(_scene_objs),
+result["exported"] = {"file": p, "format": ext, "bytes": _bytes, "objects": len(_scene_objs), "triangles": before["evaluated_triangles"],
     "artifact": {"path": p, "kind": "model", "format": ext, "bytes": _bytes, "sha256": _sha256_file(p)},
     "animation": {"objects": before["animated"], "keyframes": before["keyframes"], "exported": anim}}
 
@@ -2235,8 +2238,13 @@ if PARAMS.get("verify"):
     result["exported"]["fidelity"] = fid`;
 
 commands.export = async (args, ctx) => {
-  const { flags, positional } = fdn.parseArgs(args, ['blend', 'batch', 'format', 'animations', 'options', 'manifest', ...COMMON_FLAGS]);
+  const { flags, positional } = fdn.parseArgs(args, ['blend', 'batch', 'format', 'animations', 'options', 'manifest', 'max-bytes', ...COMMON_FLAGS]);
   const outArg = positional[0];
+  let maxBytes = null;
+  if (flags['max-bytes'] !== undefined) {
+    maxBytes = Number(flags['max-bytes']);
+    if (flags['max-bytes'] === true || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) fail({ error: `invalid --max-bytes: ${flags['max-bytes']} (a positive whole number of bytes)` }, ctx);
+  }
   const verify = !flags['no-verify'];
   const animFlag = flags.animations === undefined ? 'on' : String(flags.animations).toLowerCase();
   if (!['on', 'off'].includes(animFlag)) fail({ error: `invalid --animations: ${flags.animations} (use on|off)` }, ctx);
@@ -2255,6 +2263,18 @@ commands.export = async (args, ctx) => {
   const finish = r => {
     try { if (r.ok) exportBundleProof(r.result); }
     catch (e) { r.ok = false; r.error = `export artifact verification failed: ${e.message}`; }
+    const exported = r.result?.exported;
+    if (r.ok && exported) {
+      // Size budget over everything the export wrote (a separate glTF's .bin and textures included).
+      exported.total_bytes = (exported.artifacts || []).reduce((sum, m) => sum + m.bytes, 0) || exported.bytes;
+      if (maxBytes !== null) {
+        exported.max_bytes = maxBytes;
+        if (exported.total_bytes > maxBytes) {
+          r.ok = false;
+          r.error = `export is ${exported.total_bytes} bytes, over --max-bytes ${maxBytes} (file kept at ${exported.file})`;
+        }
+      }
+    }
     const fid = r.result?.exported?.fidelity;
     if (r.ok && flags.strict && (!fid?.checked || !fid.ok)) {
       r.ok = false;
@@ -2284,7 +2304,7 @@ commands.export = async (args, ctx) => {
     return;
   }
   if (!outArg) {
-    fail({ error: 'missing output path', usage: 'blender-cli export <out.glb|obj|fbx|stl|ply|usd> [--blend f] [--selected] [--no-verify] [--strict]' }, ctx);
+    fail({ error: 'missing output path', usage: 'blender-cli export <out.glb|obj|fbx|stl|ply|usd> [--blend f] [--selected] [--no-verify] [--strict] [--max-bytes N]' }, ctx);
   }
   const r = finish(runBlender(EXPORT_BODY, { blend: flags.blend, params: { out: resolve(outArg), selected: !!flags.selected, verify, animations, options }, flags }));
   reply(r, ctx);
@@ -3212,8 +3232,8 @@ const COMMAND_SPECS = [
   { name: 'generate', effects: ['network', 'files', 'scene'], usage: 'blender-cli generate "<prompt>" | generate --image ref.png [--out f.glb] [--import] [--pack] [--allow-empty] [--blend f] [--save f] [--wait sec] [--backend meshy]',
     flags: [...BLEND_FLAGS, FL('out', 'path', 'GLB to write'), FL('import', null, 'import the result into the scene'), FL('pack', null, 'with --import: pack images into the saved .blend'), FL('allow-empty', null, 'with --import: accept a file that adds no objects'), FL('wait', 'sec', 'polling budget'), FL('image', 'path', 'image-to-3D reference'), FL('backend', 'name', 'generation backend (meshy)')],
     summary: 'Text- or image-to-3D via Meshy (needs MESHY_API_KEY); downloads the GLB, optionally imports it.' },
-  { name: 'export', effects: ['files'], usage: 'blender-cli export <out.glb|gltf|obj|fbx|stl|ply|usd> [--blend f] [--selected] [--no-verify] [--strict] [--animations on|off] | export <dir> --batch "b/*.blend" --format glb',
-    flags: [BLEND_FLAGS[0], FL('selected', null, 'selected objects only'), FL('no-verify', null, 'skip the readback census'), FL('strict', null, 'degraded fidelity is exit 1'), FL('animations', 'on|off', 'write animation (default on)'), FL('batch', 'glob', 'one export per .blend'), FL('format', 'ext', 'batch output format'), FL('options', 'json|@file', 'format-specific options validated against live operator RNA'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],
+  { name: 'export', effects: ['files'], usage: 'blender-cli export <out.glb|gltf|obj|fbx|stl|ply|usd> [--blend f] [--selected] [--no-verify] [--strict] [--animations on|off] [--max-bytes N] | export <dir> --batch "b/*.blend" --format glb',
+    flags: [BLEND_FLAGS[0], FL('selected', null, 'selected objects only'), FL('no-verify', null, 'skip the readback census'), FL('strict', null, 'degraded fidelity is exit 1'), FL('max-bytes', 'N', 'fail when everything the export wrote is larger than N bytes'), FL('animations', 'on|off', 'write animation (default on)'), FL('batch', 'glob', 'one export per .blend'), FL('format', 'ext', 'batch output format'), FL('options', 'json|@file', 'format-specific options validated against live operator RNA'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],
     summary: 'Write the scene out, hash it, read it back and report format-aware fidelity across geometry, material slots, UVs, colour-channel variance, shape keys and animation.' },
   { name: 'render', effects: ['files', 'process'], usage: 'blender-cli render [--blend f] --out p.png [--frame N] [--res WxH] [--engine E] [--device auto|cpu|cuda|optix|metal|hip|oneapi] [--threads N] [--samples N] [--denoise on|off] [--seed N] [--view-transform T] [--passes z,normal,...] [--detach] | render --animation --out clip.mp4 [--frames 1..48] [--fps 24] | render --batch "shots/*.blend" --out dir/',
     flags: [BLEND_FLAGS[0], FL('out', 'path', 'image, video or sequence target'), FL('animation', null, 'render the frame range'), FL('frames', 'a..b', 'frame range'), FL('frame', 'N', 'still frame'), FL('res', 'WxH', 'output resolution'), FL('fps', 'N', 'animation frame rate'), FL('engine', 'name', 'cycles | eevee | workbench'), FL('device', 'name', 'auto picks the best GPU backend, else cpu'), FL('threads', 'N', 'fixed CPU thread count'), FL('samples', 'N', 'render samples'), FL('denoise', 'on|off', 'Cycles denoising'), FL('seed', 'N', 'Cycles noise seed; the same seed, samples and device give the same image'), FL('view-transform', 'name', 'colour view transform for this render (Standard, AgX, Filmic, ...); results report color_management'), FL('passes', 'a,b', 'still to a multilayer .exr with these passes, read back from the file: z mist normal position uv vector object_index material_index ao emission environment diffuse_color glossy_color'), FL('accept', 'spec', 'block unless the acceptance spec passes'), FL('receipt', 'path', 'acceptance receipt path'), FL('detach', null, 'background job; poll with job status'), FL('batch', 'glob', 'one render per .blend'), FL('ext', 'ext', 'batch output extension'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],

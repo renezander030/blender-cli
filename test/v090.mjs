@@ -214,6 +214,31 @@ result["env_vector_linked"] = env.inputs["Vector"].is_linked`, '--blend', WORLD]
     assert.equal(stored, plain.view_transform, 'render changed the saved scene');
     bad([...base, '--out', join(WORK, 'cm-c.png'), '--view-transform', 'Sunset'], /Standard/);
   });
+
+  check('export reports triangles and --max-bytes fails an oversized file', () => {
+    const SCENE = join(WORK, 'budget.blend');
+    good(['new', 'budget', '--save', SCENE]);
+    good(['add', 'monkey', '--name', 'Head', '--blend', SCENE, '--save', SCENE]);
+    good(['add', 'cube', '--name', 'Box', '--at', '3,0,0', '--blend', SCENE, '--save', SCENE]);
+    const expected = good(['exec', `deps = bpy.context.evaluated_depsgraph_get()
+n = 0
+for o in bpy.context.scene.objects:
+    if o.type != "MESH": continue
+    m = o.evaluated_get(deps).to_mesh(); m.calc_loop_triangles(); n += len(m.loop_triangles); o.evaluated_get(deps).to_mesh_clear()
+result["n"] = n`, '--blend', SCENE]).result.n;
+    const GLB = join(WORK, 'budget.glb');
+    const ok = good(['export', GLB, '--blend', SCENE, '--max-bytes', '10000000']).result.exported;
+    assert.equal(ok.triangles, expected);
+    assert.equal(ok.total_bytes, statSync(GLB).size);
+    assert.equal(ok.max_bytes, 10000000);
+    const over = bad(['export', join(WORK, 'budget-small.glb'), '--blend', SCENE, '--max-bytes', '2000'], /over --max-bytes 2000/);
+    assert.ok(over.result.exported.total_bytes > 2000);
+    const GLTF = join(WORK, 'split', 'budget.gltf');
+    const split = good(['export', GLTF, '--blend', SCENE]).result.exported;
+    assert.equal(split.total_bytes, split.artifacts.reduce((a, m) => a + m.bytes, 0));
+    assert.ok(split.total_bytes > split.bytes, 'separate glTF total should include its .bin');
+    bad(['export', GLB, '--blend', SCENE, '--max-bytes', 'lots'], /--max-bytes/);
+  });
 } finally {
   console.log(`\n${passed} passed, ${failed} failed`);
   rmSync(WORK, { recursive: true, force: true });
