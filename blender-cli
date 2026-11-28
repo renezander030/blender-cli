@@ -54,6 +54,9 @@ const writeJsonAtomic = (path, value) => writeFileAtomic(path, JSON.stringify(va
 // and --addons a,b (enable add-ons/extensions for this one call).
 const COMMON_FLAGS = ['blender', 'timeout', 'addons'];
 
+// A BLENDER_CLI_* switch is on when the .env file or the environment sets it to 1.
+const envOn = name => (env[name] ?? process.env[name]) === '1';
+
 function parseAddons(flags) {
   if (flags.addons === undefined) return null;
   if (flags.addons === true || !String(flags.addons).trim()) return { error: 'missing value for --addons (comma-separated module names, no spaces)' };
@@ -251,11 +254,11 @@ function prepareBlender(body, { blend, save, params = {}, flags = {} } = {}) {
   // Scripts stored in a .blend (registered text blocks, Python drivers) run
   // only with --autoexec or BLENDER_CLI_AUTOEXEC=1, whatever the user's
   // Blender preference says: a file an agent opens is untrusted by default.
-  const autoexec = !!flags.autoexec || (env.BLENDER_CLI_AUTOEXEC ?? process.env.BLENDER_CLI_AUTOEXEC) === '1';
+  const autoexec = !!flags.autoexec || envOn('BLENDER_CLI_AUTOEXEC');
   if (blend) params.__autoexec__ = autoexec;
   // --factory-startup: ignore the user's preferences, startup file and enabled
   // add-ons for this call, so the same command gives the same result anywhere.
-  const factory = !!flags['factory-startup'] || (env.BLENDER_CLI_FACTORY_STARTUP ?? process.env.BLENDER_CLI_FACTORY_STARTUP) === '1';
+  const factory = !!flags['factory-startup'] || envOn('BLENDER_CLI_FACTORY_STARTUP');
   if (factory) params.__factory_startup__ = true;
   params.__body__ = bodyFile;
   const wrapper = `import bpy, json, sys, os, time, traceback, io, contextlib, base64, math
@@ -1391,7 +1394,7 @@ async function execBody(body, args, ctx) {
   const { flags } = fdn.parseArgs(args, EXEC_FLAGS);
   const safeMode = flags.unsafe ? false
     : flags.safe ? true
-    : (env.BLENDER_CLI_SAFE ?? process.env.BLENDER_CLI_SAFE) === '1';
+    : envOn('BLENDER_CLI_SAFE');
   // --check reports code_sha256; --expect-sha256 runs only that exact code.
   const codeSha256 = createHash('sha256').update(body, 'utf8').digest('hex');
   if (flags['expect-sha256'] !== undefined) {
