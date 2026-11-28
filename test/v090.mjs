@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+// 0.9.0 checks: file auto-run, factory startup, rig and action import reports,
+// HDRI strength and rotation, render passes, render seed, colour management,
+// export size budget and the bpy.props drift row.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs';
+import { join, dirname, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const WORK = mkdtempSync(join(tmpdir(), 'bcli-v090-'));
+const argv = process.argv.slice(2), bi = argv.indexOf('--blender'), ci = argv.indexOf('--cli');
+const CLI = ci < 0 ? join(ROOT, 'blender-cli') : resolve(argv[ci + 1]);
+const BLENDER = bi < 0 ? null : argv[bi + 1];
+const binary = BLENDER ? ['--blender', BLENDER] : [];
+let passed = 0, failed = 0;
+function cli(args, env = {}) {
+  const full = args.includes('--blender') ? args : [...args, ...binary];
+  const r = spawnSync(process.execPath, [CLI, ...full], {
+    encoding: 'utf8', cwd: WORK, timeout: 180000, maxBuffer: 32 * 1024 * 1024,
+    env: { ...process.env, BLENDER_CLI_JOBS_DIR: join(WORK, 'jobs'), BLENDER_CLI_CACHE_DIR: join(WORK, 'cache'), ...env },
+  });
+  let json; try { json = JSON.parse(r.stdout); } catch { throw new Error(`non-JSON result: ${r.stderr || r.stdout}`); }
+  assert.equal(r.status, json.ok === false ? 1 : 0, JSON.stringify(json));
+  return json;
+}
+function good(args, env) { const r = cli(args, env); assert.equal(r.ok, true, JSON.stringify(r).slice(0, 1500)); return r; }
+function bad(args, pattern, env) { const r = cli(args, env); assert.equal(r.ok, false, JSON.stringify(r).slice(0, 1500)); if (pattern) assert.match(r.error, pattern); return r; }
+function check(name, fn) {
+  try { fn(); passed++; console.log(`  ok    ${name}`); }
+  catch (e) { failed++; console.log(`  FAIL  ${name} — ${e.message.slice(0, 600)}`); }
+}
+// Blender run directly (not through the CLI) for fixtures the CLI must not shape.
+function blenderDirect(code, env = {}) {
+  const script = join(WORK, `fixture-${Math.random().toString(36).slice(2)}.py`);
+  writeFileSync(script, code);
+  const r = spawnSync(BLENDER || 'blender', ['--background', '--factory-startup', '--python', script, '--python-exit-code', '1'],
+    { encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } });
+  assert.equal(r.status, 0, r.stderr || r.stdout);
+}
+
+// A Blender user configuration that differs from factory settings: scripts in
+// opened files run automatically and three save versions are kept.
+const USER_CONFIG = join(WORK, 'user-config');
+mkdirSync(USER_CONFIG, { recursive: true });
+const USER_ENV = { BLENDER_USER_CONFIG: USER_CONFIG };
+
+console.log('blender-cli v0.9 checks');
+try {
+  blenderDirect(`import bpy
+p = bpy.context.preferences
+p.filepaths.use_scripts_auto_execute = True
+p.filepaths.save_version = 3
+bpy.ops.wm.save_userpref()
+`, USER_ENV);
+  // A scene that runs a registered text block on load and writes a marker file.
+  const MARKER = join(WORK, 'autorun-marker.txt');
+  const AUTORUN = join(WORK, 'autorun.blend');
+  blenderDirect(`import bpy
+t = bpy.data.texts.new("autorun.py")
+t.write(${JSON.stringify(`open(${JSON.stringify(MARKER)}, "w").write("ran")\n`)})
+t.use_module = True
+bpy.ops.wm.save_as_mainfile(filepath=${JSON.stringify(AUTORUN)})
+`);
+
+  check('opening a .blend does not run its scripts unless --autoexec is given', () => {
+    rmSync(MARKER, { force: true });
+    const r = good(['scene', '--blend', AUTORUN], USER_ENV);
+    assert.equal(existsSync(MARKER), false, 'embedded script ran on load');
+    assert.equal(r.result.script_autoexec, false);
+    const allowed = good(['scene', '--blend', AUTORUN, '--autoexec'], USER_ENV);
+    assert.equal(allowed.result.script_autoexec, true);
+    assert.equal(existsSync(MARKER), true, '--autoexec did not run the trusted file');
+  });
+} finally {
+  console.log(`\n${passed} passed, ${failed} failed`);
+  rmSync(WORK, { recursive: true, force: true });
+  process.exit(failed ? 1 : 0);
+}

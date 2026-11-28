@@ -244,6 +244,11 @@ function prepareBlender(body, { blend, save, params = {}, flags = {} } = {}) {
   const bodyFile = join(dir, 'body.py');
   writeFileSync(bodyFile, body);
   if (addons) params.__addons__ = addons.list;
+  // Scripts stored in a .blend (registered text blocks, Python drivers) run
+  // only with --autoexec or BLENDER_CLI_AUTOEXEC=1, whatever the user's
+  // Blender preference says: a file an agent opens is untrusted by default.
+  const autoexec = !!flags.autoexec || (env.BLENDER_CLI_AUTOEXEC ?? process.env.BLENDER_CLI_AUTOEXEC) === '1';
+  if (blend) params.__autoexec__ = autoexec;
   params.__body__ = bodyFile;
   const wrapper = `import bpy, json, sys, os, time, traceback, io, contextlib, base64, math
 def _clean(o):
@@ -288,6 +293,7 @@ ${SCENE_STATE_FN.replace(/^/gm, '        ').trimEnd()}
     with contextlib.redirect_stdout(_buf):
         exec(_code, globals())
     if PARAMS.get("__diff__"): _bcli_states.append(_bcli_scene_state())
+    if "__autoexec__" in PARAMS and isinstance(result, dict): result.setdefault("script_autoexec", PARAMS["__autoexec__"])
     if PARAMS.get("__save__"):
         import hashlib as _save_hash
         def _save_fingerprint(path):
@@ -329,7 +335,7 @@ except Exception as e:
 `;
   writeFileSync(script, wrapper);
 
-  const args = ['--background'];
+  const args = ['--background', autoexec ? '--enable-autoexec' : '--disable-autoexec'];
   if (addons) args.push('--addons', addons.list.join(','));
   if (blend) args.push(blend);
   args.push('--python', script, '--python-exit-code', '1');
@@ -3002,6 +3008,7 @@ const COMMON_SPEC_FLAGS = [
   FL('blender', 'path', 'Blender binary to use (else BLENDER_BIN, then auto-detect)'),
   FL('timeout', 'sec', 'kill Blender after this many seconds'),
   FL('addons', 'a,b', 'enable these add-on / extension modules for this call'),
+  FL('autoexec', null, 'let scripts stored in the opened .blend run (off by default)'),
   FL('human', null, 'pretty-print the JSON (also -H)'),
 ];
 const BLEND_FLAGS = [FL('blend', 'path', 'the .blend to load (else an empty scene)'), FL('save', 'path', 'write the resulting .blend; a replaced file is kept as .blend1'), FL('no-backup', null, 'with --save: do not keep the replaced file as .blend1')];
@@ -3115,7 +3122,7 @@ function buildManifest(specs = COMMAND_SPECS) {
       output: 'one JSON object on stdout per invocation; -H pretty-prints',
       exit_code: '1 exactly when ok is false',
       persistence: 'scene changes persist only with --save, which keeps a replaced file as .blend1; render/export/snapshot/accept write to the path given',
-      env: { BLENDER_BIN: 'Blender binary override', BLENDER_CLI_SAFE: '1 makes --safe the default', MESHY_API_KEY: 'text/image-to-3D backend',
+      env: { BLENDER_BIN: 'Blender binary override', BLENDER_CLI_SAFE: '1 makes --safe the default', BLENDER_CLI_AUTOEXEC: '1 lets scripts stored in opened .blend files run', MESHY_API_KEY: 'text/image-to-3D backend',
         BLENDER_CLI_HTTP_TIMEOUT: 'seconds per provider API request (default 60)', BLENDER_CLI_DOWNLOAD_TIMEOUT: 'seconds per asset download (default 600)',
         BLENDER_CLI_HTTP_RETRIES: 'retries for transient provider failures (default 3)' },
       common_flags: COMMON_SPEC_FLAGS,
@@ -3270,6 +3277,7 @@ private attributes, write-mode open; set BLENDER_CLI_SAFE=1 to make it the defau
 --timeout <sec> kills a hung Blender instead of hanging your agent;
 --detach returns a job id at once for renders/execs that outlast your tool-call limit.
 --addons a,b enables add-ons for one call and fails loudly if a module is missing.
+Scripts stored in an opened .blend never run unless you pass --autoexec (or BLENDER_CLI_AUTOEXEC=1).
 Batch: quote the pattern (* and ? in the last segment, no **); every file runs and
 failures are reported per item, with a non-zero exit if any failed.
 Env: BLENDER_BIN overrides the binary (auto-detected on macOS / Linux / snap / flatpak /

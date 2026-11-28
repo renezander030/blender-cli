@@ -1,4 +1,9 @@
 # Changelog
+## 0.9.0 (unreleased)
+
+### Changed
+- Scripts stored in an opened `.blend` (registered text blocks, Python drivers) no longer run when Blender's Auto Run preference is on; `--autoexec` or `BLENDER_CLI_AUTOEXEC=1` allows them for a trusted file, and results report `script_autoexec`.
+
 ## 0.8.2 (2026-11-23)
 No change to the commands.
 ### Changed
