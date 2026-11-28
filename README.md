@@ -16,6 +16,22 @@
 npm install -g blender-cli && blender-cli doctor
 ```
 
+## New in v0.9.0
+
+Nine additions for reproducible, reviewable runs. The 129-check suite passes on Blender 4.3.2 and 5.2.0 LTS:
+
+- **Opened files stay inert.** Scripts stored in a `.blend` no longer run on open, even when Blender's Auto Run preference is on; `--autoexec` allows them for a file you trust.
+- **Factory startup.** `--factory-startup` on any Blender-running command ignores the user's preferences, startup file and add-ons for one call.
+- **Rigs and clips on import.** `import` reports each armature with its bones and every action the file brought, with frame ranges; a rig-only file reports no actions.
+- **HDRI strength and rotation.** `import sky.hdr --strength 2 --rotation 90` lights and turns the world in one call.
+- **Render passes.** `render --out shot.exr --passes z,normal,object_index` writes a multilayer EXR and reads it back, naming the layer for each pass.
+- **Seeded Cycles.** `render --seed N` gives the same pixels for the same settings.
+- **Colour management.** Every render reports its view transform, look, exposure and gamma; `--view-transform` sets it for one render.
+- **Export budgets.** `export` reports triangles and total bytes; `--max-bytes N` fails an export over budget.
+- **5.x property drift.** `exec --check` flags code that reads `bpy.props` values through `obj.keys()` or `obj["name"]`, which no longer sees them on 5.0+.
+
+Full details in the [changelog](./CHANGELOG.md).
+
 ## New in v0.8.1
 
 - **Video on Blender 5.x.** `render --animation --out clip.mp4` (and `.mov`, `.webm`) works on Blender 5.x as well as 4.x.
@@ -246,7 +262,7 @@ Batch patterns must be quoted so the shell does not expand them first; `*` and `
 
 | Version | Status |
 |---|---|
-| 4.3.2, 5.2.0 LTS | tested — the v0.7.0 suite passes 106/106 on both builds. |
+| 4.3.2, 5.2.0 LTS | tested — the v0.9.0 suite passes 129/129 on both builds. |
 | 3.0 – 5.x, otherwise | untested; engines and import/export operators are resolved from the running build, so it may well work. [Report breakage.](https://github.com/renezander030/blender-cli/issues) |
 | below 3.0 | unsupported |
 
