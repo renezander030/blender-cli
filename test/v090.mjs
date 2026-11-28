@@ -239,6 +239,25 @@ result["n"] = n`, '--blend', SCENE]).result.n;
     assert.ok(split.total_bytes > split.bytes, 'separate glTF total should include its .bin');
     bad(['export', GLB, '--blend', SCENE, '--max-bytes', 'lots'], /--max-bytes/);
   });
+
+  check('API drift flags bpy.props values read as ID properties on 5.0+', () => {
+    const code = `bpy.types.Object.bcli_weight = bpy.props.FloatProperty(default=1.0)
+obj = bpy.data.objects.new("E", None)
+obj.bcli_weight = 3.5
+result["stored"] = list(obj.keys())
+result["value"] = obj["bcli_weight"]`;
+    const r = good(['exec', code, '--check']);
+    const five = r.result.bpy_version[0] >= 5;
+    assert.equal(r.result.api_drift.some(d => d.id === 'bpy-props-id-properties'), five, JSON.stringify(r.result.api_drift));
+    if (five) {
+      const failedRun = bad(['exec', code]);
+      const row = failedRun.api_drift?.find(d => d.id === 'bpy-props-id-properties');
+      assert.ok(row, JSON.stringify(failedRun.api_drift));
+      assert.match(row.hint, /is_property_set/);
+    } else {
+      assert.deepEqual(good(['exec', code]).result.stored, ['bcli_weight']);
+    }
+  });
 } finally {
   console.log(`\n${passed} passed, ${failed} failed`);
   rmSync(WORK, { recursive: true, force: true });

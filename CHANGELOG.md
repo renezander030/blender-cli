@@ -10,6 +10,7 @@
 - `render --seed N` fixes the Cycles noise seed, so the same settings give the same pixels; Cycles renders report `seed` and `animated_seed`.
 - Renders report `color_management` (display device, view transform, look, exposure, gamma, curves), so two renders that differ in brightness can be told apart by settings; `render --view-transform <name>` sets it for one render and lists the valid names when it is wrong.
 - `export` reports the evaluated `triangles` and the `total_bytes` of everything it wrote (a separate glTF's `.bin` and textures included); `--max-bytes N` fails an export over budget and keeps the file.
+- API drift row `bpy-props-id-properties` (5.0+): values of properties registered with `bpy.props` no longer appear in `obj.keys()` and `obj["name"]` raises `KeyError`; `exec --check` and a failed exec point to `is_property_set`.
 
 ### Changed
 - Scripts stored in an opened `.blend` (registered text blocks, Python drivers) no longer run when Blender's Auto Run preference is on; `--autoexec` or `BLENDER_CLI_AUTOEXEC=1` allows them for a trusted file, and results report `script_autoexec`.
