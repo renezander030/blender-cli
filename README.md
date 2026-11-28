@@ -204,7 +204,7 @@ blender-cli exec 'import os; os.system("rm -rf /")' --check
 
 ## Commands
 
-One JSON object on stdout per invocation; exit code 1 exactly when `ok` is false. Add `-H` for a pretty-printed view. `--timeout <sec>`, `--blender <path>`, `--addons a,b` and `--autoexec` work on every Blender-running command. `blender-cli schema` gives you this table as JSON with effects annotations; `schema --skill` as a SKILL.md.
+One JSON object on stdout per invocation; exit code 1 exactly when `ok` is false. Add `-H` for a pretty-printed view. `--timeout <sec>`, `--blender <path>`, `--addons a,b`, `--autoexec` and `--factory-startup` work on every Blender-running command. `blender-cli schema` gives you this table as JSON with effects annotations; `schema --skill` as a SKILL.md.
 
 | Command | What it does |
 |---------|--------------|
@@ -265,7 +265,7 @@ State lives in `.blend` files you name; the CLI holds none. Runs compose like an
 
 Blender never inherits the agent's stdin — a child holding an inherited pipe can block forever waiting on input nobody sends, which is the usual cause of a headless hang on Windows.
 
-**Environment:** `BLENDER_BIN` overrides the binary path. Auto-detection order: `--blender` flag, `BLENDER_BIN`, platform install paths (macOS app bundle; `/usr/bin`, snap, flatpak on Linux; `Program Files`, Steam, Microsoft Store, scoop and Chocolatey on Windows), then `PATH`. `BLENDER_CLI_SAFE=1` makes `--safe` the default; `BLENDER_CLI_AUTOEXEC=1` (or `--autoexec`) lets scripts stored in an opened `.blend` run, which they never do otherwise, whatever Blender's own Auto Run preference says; `BLENDER_CLI_JOBS_DIR` relocates detached jobs; `MESHY_API_KEY` enables `generate`.
+**Environment:** `BLENDER_BIN` overrides the binary path. Auto-detection order: `--blender` flag, `BLENDER_BIN`, platform install paths (macOS app bundle; `/usr/bin`, snap, flatpak on Linux; `Program Files`, Steam, Microsoft Store, scoop and Chocolatey on Windows), then `PATH`. `BLENDER_CLI_SAFE=1` makes `--safe` the default; `BLENDER_CLI_AUTOEXEC=1` (or `--autoexec`) lets scripts stored in an opened `.blend` run, which they never do otherwise, whatever Blender's own Auto Run preference says; `BLENDER_CLI_FACTORY_STARTUP=1` (or `--factory-startup`) runs Blender without the user's preferences, startup file and enabled add-ons, so a command gives the same result on every machine; `BLENDER_CLI_JOBS_DIR` relocates detached jobs; `MESHY_API_KEY` enables `generate`.
 
 **Detached jobs:** `--detach` spawns Blender unref'd with stdout/stderr going to `~/.cache/blender-cli/jobs/<id>/`. `job status` parses Blender's own per-frame console lines for progress until the sentinel result appears, so nothing else is running in between: no daemon, no socket, just a process and a log.
 

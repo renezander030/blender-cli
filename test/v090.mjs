@@ -73,6 +73,15 @@ bpy.ops.wm.save_as_mainfile(filepath=${JSON.stringify(AUTORUN)})
     assert.equal(allowed.result.script_autoexec, true);
     assert.equal(existsSync(MARKER), true, '--autoexec did not run the trusted file');
   });
+
+  check('--factory-startup ignores the user preferences and add-ons for one call', () => {
+    const probe = 'result["save_version"] = bpy.context.preferences.filepaths.save_version';
+    assert.equal(good(['exec', probe], USER_ENV).result.save_version, 3);
+    const r = good(['exec', probe, '--factory-startup'], USER_ENV);
+    assert.equal(r.result.save_version, 1);
+    assert.equal(r.result.factory_startup, true);
+    assert.equal(good(['exec', probe], { ...USER_ENV, BLENDER_CLI_FACTORY_STARTUP: '1' }).result.save_version, 1);
+  });
 } finally {
   console.log(`\n${passed} passed, ${failed} failed`);
   rmSync(WORK, { recursive: true, force: true });

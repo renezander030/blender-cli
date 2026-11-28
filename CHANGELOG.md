@@ -1,6 +1,9 @@
 # Changelog
 ## 0.9.0 (unreleased)
 
+### Added
+- `--factory-startup` on every Blender-running command (or `BLENDER_CLI_FACTORY_STARTUP=1`) ignores the user's preferences, startup file and enabled add-ons for one call; results report `factory_startup`.
+
 ### Changed
 - Scripts stored in an opened `.blend` (registered text blocks, Python drivers) no longer run when Blender's Auto Run preference is on; `--autoexec` or `BLENDER_CLI_AUTOEXEC=1` allows them for a trusted file, and results report `script_autoexec`.
 
