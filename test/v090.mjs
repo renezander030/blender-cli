@@ -29,7 +29,7 @@ function good(args, env) { const r = cli(args, env); assert.equal(r.ok, true, JS
 function bad(args, pattern, env) { const r = cli(args, env); assert.equal(r.ok, false, JSON.stringify(r).slice(0, 1500)); if (pattern) assert.match(r.error, pattern); return r; }
 function check(name, fn) {
   try { fn(); passed++; console.log(`  ok    ${name}`); }
-  catch (e) { failed++; console.log(`  FAIL  ${name} — ${e.message.slice(0, 600)}`); }
+  catch (e) { failed++; console.log(`  FAIL  ${name} — ${e.message.slice(0, 1500)}`); }
 }
 // Blender run directly (not through the CLI) for fixtures the CLI must not shape.
 function blenderDirect(code, env = {}) {
@@ -81,6 +81,44 @@ bpy.ops.wm.save_as_mainfile(filepath=${JSON.stringify(AUTORUN)})
     assert.equal(r.result.save_version, 1);
     assert.equal(r.result.factory_startup, true);
     assert.equal(good(['exec', probe], { ...USER_ENV, BLENDER_CLI_FACTORY_STARTUP: '1' }).result.save_version, 1);
+  });
+
+  check('import reports armatures with their bones and the actions that arrived', () => {
+    const RIG_FBX = join(WORK, 'rig.fbx'), RIG_GLB = join(WORK, 'rig.glb'), BARE_FBX = join(WORK, 'bare-rig.fbx');
+    blenderDirect(`import bpy
+for o in list(bpy.data.objects): bpy.data.objects.remove(o)
+arm = bpy.data.armatures.new("RigData")
+rig = bpy.data.objects.new("Rig", arm)
+bpy.context.scene.collection.objects.link(rig)
+bpy.context.view_layer.objects.active = rig
+bpy.ops.object.mode_set(mode="EDIT")
+prev = None
+for i, n in enumerate(["root", "spine", "head"]):
+    b = arm.edit_bones.new(n); b.head = (0, 0, i); b.tail = (0, 0, i + 1)
+    if prev: b.parent = prev
+    prev = b
+bpy.ops.object.mode_set(mode="OBJECT")
+bpy.ops.export_scene.fbx(filepath=${JSON.stringify(BARE_FBX)}, bake_anim=False, add_leaf_bones=False)
+pb = rig.pose.bones["spine"]
+for f, z in ((1, 0.0), (24, 1.0)):
+    pb.location = (0, 0, z); pb.keyframe_insert("location", frame=f)
+rig.animation_data.action.name = "Wave"
+bpy.context.scene.frame_start, bpy.context.scene.frame_end = 1, 24
+bpy.ops.export_scene.fbx(filepath=${JSON.stringify(RIG_FBX)}, bake_anim=True, add_leaf_bones=False)
+bpy.ops.export_scene.gltf(filepath=${JSON.stringify(RIG_GLB)}, export_format="GLB", export_animations=True)
+`);
+    for (const file of [RIG_FBX, RIG_GLB]) {
+      const r = good(['import', file, '--allow-empty']).result.imported;
+      assert.equal(r.armatures.length, 1, JSON.stringify(r));
+      assert.equal(r.armatures[0].bones, 3);
+      assert.deepEqual([...r.armatures[0].bone_names].sort(), ['head', 'root', 'spine']);
+      assert.ok(r.actions.length >= 1, JSON.stringify(r.actions));
+      const range = r.actions[0].frame_range;
+      assert.ok(range[0] <= 1 && range[1] >= 24, JSON.stringify(r.actions));
+    }
+    const bare = good(['import', BARE_FBX, '--allow-empty']).result.imported;
+    assert.equal(bare.armatures[0].bones, 3);
+    assert.deepEqual(bare.actions, []);
   });
 } finally {
   console.log(`\n${passed} passed, ${failed} failed`);
