@@ -16,6 +16,22 @@
 npm install -g blender-cli && blender-cli doctor
 ```
 
+## New in v0.9.0
+
+Nine additions for reproducible, reviewable runs. The 129-check suite passes on Blender 4.3.2 and 5.2.0 LTS:
+
+- **Opened files stay inert.** Scripts stored in a `.blend` no longer run on open, even when Blender's Auto Run preference is on; `--autoexec` allows them for a file you trust.
+- **Factory startup.** `--factory-startup` on any Blender-running command ignores the user's preferences, startup file and add-ons for one call.
+- **Rigs and clips on import.** `import` reports each armature with its bones and every action the file brought, with frame ranges; a rig-only file reports no actions.
+- **HDRI strength and rotation.** `import sky.hdr --strength 2 --rotation 90` lights and turns the world in one call.
+- **Render passes.** `render --out shot.exr --passes z,normal,object_index` writes a multilayer EXR and reads it back, naming the layer for each pass.
+- **Seeded Cycles.** `render --seed N` gives the same pixels for the same settings.
+- **Colour management.** Every render reports its view transform, look, exposure and gamma; `--view-transform` sets it for one render.
+- **Export budgets.** `export` reports triangles and total bytes; `--max-bytes N` fails an export over budget.
+- **5.x property drift.** `exec --check` flags code that reads `bpy.props` values through `obj.keys()` or `obj["name"]`, which no longer sees them on 5.0+.
+
+Full details in the [changelog](./CHANGELOG.md).
+
 ## New in v0.8.1
 
 - **Video on Blender 5.x.** `render --animation --out clip.mp4` (and `.mov`, `.webm`) works on Blender 5.x as well as 4.x.
@@ -204,7 +220,7 @@ blender-cli exec 'import os; os.system("rm -rf /")' --check
 
 ## Commands
 
-One JSON object on stdout per invocation; exit code 1 exactly when `ok` is false. Add `-H` for a pretty-printed view. `--timeout <sec>`, `--blender <path>` and `--addons a,b` work on every Blender-running command. `blender-cli schema` gives you this table as JSON with effects annotations; `schema --skill` as a SKILL.md.
+One JSON object on stdout per invocation; exit code 1 exactly when `ok` is false. Add `-H` for a pretty-printed view. `--timeout <sec>`, `--blender <path>`, `--addons a,b`, `--autoexec` and `--factory-startup` work on every Blender-running command. `blender-cli schema` gives you this table as JSON with effects annotations; `schema --skill` as a SKILL.md.
 
 | Command | What it does |
 |---------|--------------|
@@ -222,14 +238,14 @@ One JSON object on stdout per invocation; exit code 1 exactly when `ok` is false
 | `add <kind> [--name N] [--at x,y,z] [--rot x,y,z] [--size N] [--scale x,y,z] [--look-at x,y,z] [--type T] [--energy N] [--color c] [--text T]` | Add `cube sphere icosphere plane cylinder cone torus monkey camera light empty text` by name. `add --json '[...]'` runs a batch in one launch. Returns the objects as built. |
 | `keyframe <object> --frame N [--prop location\|rotation\|scale\|<data.path>] [--value x,y,z] [--interp linear\|bezier\|constant] [--no-extend]` | Set a property and key it (rotation in degrees; dotted paths like `data.energy` work); the frame range grows to the keyed frame unless `--no-extend`. `keyframe --json '[...]'` batches. Reads both legacy and slotted actions. |
 | `material <object> [--name M] [--color r,g,b\|#hex] [--roughness x] [--metallic x] [--alpha x] [--emission c] [--emission-strength x]` | Create or update a Principled BSDF material (4.0+ socket names, with fallbacks) and assign it. |
-| `import <file> [--blend f] [--save f]` | Pull an asset in: `glb gltf obj fbx stl ply usd usda usdc usdz abc dae`; a local `.hdr`/`.exr` becomes the world environment. Reports what arrived (objects, types, vert count). |
+| `import <file> [--blend f] [--save f]` | Pull an asset in: `glb gltf obj fbx stl ply usd usda usdc usdz abc dae`; a local `.hdr`/`.exr` becomes the world environment, with `--strength N` and `--rotation <deg about Z>`. Reports what arrived (objects, types, vert count, armatures with their bones, and the actions the file brought with their frame ranges). |
 | `import polyhaven:<id> [--type hdri\|texture\|model] [--res 1k\|2k\|4k] [--maps a,b] [--pack]` | Fetch + import a [Poly Haven](https://polyhaven.com) asset with provider/license/cache provenance; optionally select texture maps and pack images into the `.blend`. |
 | `import --batch "assets/*.glb" [--save f]` | Gather many files into ONE scene; per-file results, failures do not stop the rest. |
 | `generate "<prompt>" [--out f.glb] [--import] [--wait sec]` | Text-to-3D via [Meshy](https://www.meshy.ai) (`MESHY_API_KEY` required): submit, poll, download the GLB, optionally chain into the scene. |
 | `generate --image ref.png [--out f.glb] [--import]` | Image-to-3D from a reference photo (`png jpg webp`); a prompt given alongside becomes the texture prompt. |
-| `export <out> [--blend f] [--selected] [--no-verify] [--strict] [--animations on\|off]` | Hand the scene on: `glb gltf obj fbx stl ply usd`. Returns an artifact hash and reads the file back for format-aware geometry, material, UV, colour-variance, shape-key and animation fidelity. |
+| `export <out> [--blend f] [--selected] [--no-verify] [--strict] [--animations on\|off] [--max-bytes N]` | Hand the scene on: `glb gltf obj fbx stl ply usd`. Returns an artifact hash and reads the file back for format-aware geometry, material, UV, colour-variance, shape-key and animation fidelity. Reports the evaluated `triangles` and `total_bytes` (a separate glTF's `.bin` and textures included); `--max-bytes N` fails an export over budget and keeps the file. |
 | `export <out-dir> --batch "blends/*.blend" --format glb` | One export per `.blend`, named after its source. |
-| `render [--blend f] --out p.png [--frame N] [--res WxH] [--engine E] [--device auto\|cpu\|cuda\|optix\|metal\|hip\|oneapi] [--threads N] [--samples N] [--denoise on\|off] [--accept spec.json] [--detach]` | Render with engine/device metadata and a non-empty SHA-256 artifact proof. `--accept` runs the declarative gate first and blocks on failure. |
+| `render [--blend f] --out p.png [--frame N] [--res WxH] [--engine E] [--device auto\|cpu\|cuda\|optix\|metal\|hip\|oneapi] [--threads N] [--samples N] [--denoise on\|off] [--seed N] [--view-transform T] [--passes a,b] [--accept spec.json] [--detach]` | Render with engine/device metadata and a non-empty SHA-256 artifact proof. `--accept` runs the declarative gate first and blocks on failure. `--seed N` fixes Cycles noise: the same seed, samples, device and thread count give the same pixels (the file hash still changes, because Blender stamps the date and render time into the image). Cycles results report `seed`. Every render reports `color_management` (display device, view transform, look, exposure, gamma); `--view-transform Standard\|AgX\|Filmic\|...` sets it for that render. `--passes z,normal,object_index` writes a still `.exr` as multilayer with those passes (`z mist normal position uv vector object_index material_index ao emission environment diffuse_color glossy_color`) and reads the file back: `passes.written` names the layer that holds each one, and a pass the engine did not write is an error. |
 | `render --animation --out clip.mp4 [--frames 1..48] [--fps 24] [--detach] [...]` | Render the frame range: MP4/MOV/WEBM via Blender's ffmpeg, or a PNG sequence for any other `--out`. `--detach` returns a job id immediately. |
 | `render --batch "shots/*.blend" --out renders/ [--ext png]` | One render per `.blend`; `--out` is a directory. |
 | `job list \| status <id> \| wait <id> [--timeout sec] [--poll sec] \| cancel <id>` | The other half of `--detach`: frames done (and percent when the range is known) while it runs, the final result once Blender is finished. Jobs live in `~/.cache/blender-cli/jobs` (`BLENDER_CLI_JOBS_DIR` overrides). |
@@ -246,7 +262,7 @@ Batch patterns must be quoted so the shell does not expand them first; `*` and `
 
 | Version | Status |
 |---|---|
-| 4.3.2, 5.2.0 LTS | tested — the v0.7.0 suite passes 106/106 on both builds. |
+| 4.3.2, 5.2.0 LTS | tested — the v0.9.0 suite passes 129/129 on both builds. |
 | 3.0 – 5.x, otherwise | untested; engines and import/export operators are resolved from the running build, so it may well work. [Report breakage.](https://github.com/renezander030/blender-cli/issues) |
 | below 3.0 | unsupported |
 
@@ -265,7 +281,7 @@ State lives in `.blend` files you name; the CLI holds none. Runs compose like an
 
 Blender never inherits the agent's stdin — a child holding an inherited pipe can block forever waiting on input nobody sends, which is the usual cause of a headless hang on Windows.
 
-**Environment:** `BLENDER_BIN` overrides the binary path. Auto-detection order: `--blender` flag, `BLENDER_BIN`, platform install paths (macOS app bundle; `/usr/bin`, snap, flatpak on Linux; `Program Files`, Steam, Microsoft Store, scoop and Chocolatey on Windows), then `PATH`. `BLENDER_CLI_SAFE=1` makes `--safe` the default; `BLENDER_CLI_JOBS_DIR` relocates detached jobs; `MESHY_API_KEY` enables `generate`.
+**Environment:** `BLENDER_BIN` overrides the binary path. Auto-detection order: `--blender` flag, `BLENDER_BIN`, platform install paths (macOS app bundle; `/usr/bin`, snap, flatpak on Linux; `Program Files`, Steam, Microsoft Store, scoop and Chocolatey on Windows), then `PATH`. `BLENDER_CLI_SAFE=1` makes `--safe` the default; `BLENDER_CLI_AUTOEXEC=1` (or `--autoexec`) lets scripts stored in an opened `.blend` run, which they never do otherwise, whatever Blender's own Auto Run preference says; `BLENDER_CLI_FACTORY_STARTUP=1` (or `--factory-startup`) runs Blender without the user's preferences, startup file and enabled add-ons, so a command gives the same result on every machine; `BLENDER_CLI_JOBS_DIR` relocates detached jobs; `MESHY_API_KEY` enables `generate`.
 
 **Detached jobs:** `--detach` spawns Blender unref'd with stdout/stderr going to `~/.cache/blender-cli/jobs/<id>/`. `job status` parses Blender's own per-frame console lines for progress until the sentinel result appears, so nothing else is running in between: no daemon, no socket, just a process and a log.
 
