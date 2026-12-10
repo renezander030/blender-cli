@@ -92,6 +92,11 @@ def _anim_summary(o):
         "frames": ([frames[0], frames[-1]] if frames else None)}
 `;
 
+const UNITS_HELPER = `def _unit_settings(sc):
+    u = sc.unit_settings
+    return {"system": u.system, "scale_length": u.scale_length, "length_unit": u.length_unit}
+`;
+
 // Known bpy API moves, keyed to the Blender version they landed in. exec --check
 // reports the rows that apply to the build in use, and a failed exec appends the
 // matching hints. The 5.x rows were verified against a real 5.1.1 build; the
@@ -1508,8 +1513,9 @@ commands.run = async (args, ctx) => {
 // `blender-cli scene [--blend f.blend]` — dump scene state as JSON (the feedback loop).
 commands.scene = async (args, ctx) => {
   const { flags } = fdn.parseArgs(args, ['blend', ...COMMON_FLAGS]);
-  const body = `${FCURVES_HELPER}sc = bpy.context.scene
+  const body = `${FCURVES_HELPER}${UNITS_HELPER}sc = bpy.context.scene
 result["scene"] = sc.name
+result["units"] = _unit_settings(sc)
 result["engine"] = sc.render.engine
 result["resolution"] = [sc.render.resolution_x, sc.render.resolution_y]
 result["frame_range"] = [sc.frame_start, sc.frame_end, sc.frame_current]
@@ -2446,7 +2452,7 @@ commands.export = async (args, ctx) => {
 // has to penetrate by more than --tolerance on ALL THREE axes before it counts,
 // and the depth is reported so the agent can judge for itself. Findings are
 // tiered error/warn/info and --fail-on decides which tier is worth a non-zero exit.
-const VERIFY_BODY = `from mathutils import Vector
+const VERIFY_BODY = `${UNITS_HELPER}from mathutils import Vector
 import math as _m
 sc = bpy.context.scene
 tol = float(PARAMS.get("tolerance") or 0.001)
@@ -2584,13 +2590,33 @@ if cams and sc.camera:
         add("info", "off_camera_skipped", "frustum check unavailable: %s" % e)
 
 counts = {"error": 0, "warn": 0, "info": 0}
+physical = {}
+if PARAMS.get("min_size_m") is not None or PARAMS.get("max_size_m") is not None:
+    for o in meshes:
+        lo, hi = world_aabb(o)
+        size = max(hi[k] - lo[k] for k in range(3)) * sc.unit_settings.scale_length
+        if not _m.isfinite(size): continue
+        physical[o.name] = size
+        if PARAMS.get("min_size_m") is not None and size < PARAMS["min_size_m"]:
+            add("error", "physical_size_below_min", "largest world dimension is below the requested minimum", o.name, size_m=size, minimum_m=PARAMS["min_size_m"])
+        if PARAMS.get("max_size_m") is not None and size > PARAMS["max_size_m"]:
+            add("error", "physical_size_above_max", "largest world dimension is above the requested maximum", o.name, size_m=size, maximum_m=PARAMS["max_size_m"])
 for f in F: counts[f["severity"]] += 1
 result["verified"] = {"scene": sc.name, "objects": len(objs), "meshes": len(meshes),
+    "units": _unit_settings(sc), "physical_dimensions_m": physical,
     "tolerance": tol, "errors": counts["error"], "warnings": counts["warn"],
     "infos": counts["info"], "findings": F, "mesh": mesh_stats}`;
 
 commands.verify = async (args, ctx) => {
-  const { flags } = fdn.parseArgs(args, ['blend', 'tolerance', 'fail-on', ...COMMON_FLAGS]);
+  const { flags } = fdn.parseArgs(args, ['blend', 'tolerance', 'fail-on', 'min-size-m', 'max-size-m', ...COMMON_FLAGS]);
+  const sizes = {};
+  for (const [flag, key] of [['min-size-m', 'min_size_m'], ['max-size-m', 'max_size_m']]) {
+    if (flags[flag] === undefined) continue;
+    const n = Number(flags[flag]);
+    if (flags[flag] === true || !Number.isFinite(n) || n < 0) fail({ error: `--${flag} must be a finite non-negative number of metres` }, ctx);
+    sizes[key] = n;
+  }
+  if (sizes.min_size_m !== undefined && sizes.max_size_m !== undefined && sizes.min_size_m > sizes.max_size_m) fail({ error: 'minimum physical size exceeds maximum' }, ctx);
   const failOn = flags['fail-on'] || 'error';
   if (!['error', 'warn', 'none'].includes(failOn)) {
     fail({ error: `invalid --fail-on: ${failOn} (use error|warn|none)` }, ctx);
@@ -2598,7 +2624,7 @@ commands.verify = async (args, ctx) => {
   if (flags.tolerance !== undefined && !(Number(flags.tolerance) >= 0)) {
     fail({ error: `invalid --tolerance: ${flags.tolerance} (a non-negative number, e.g. 0.001)` }, ctx);
   }
-  const r = runBlender(VERIFY_BODY, { blend: flags.blend, params: { tolerance: flags.tolerance ?? null, no_mesh: !!flags['no-mesh'] }, flags });
+  const r = runBlender(VERIFY_BODY, { blend: flags.blend, params: { tolerance: flags.tolerance ?? null, no_mesh: !!flags['no-mesh'], ...sizes }, flags });
   const v = r?.result?.verified;
   if (r.ok && v && failOn !== 'none') {
     const bad = failOn === 'warn' ? v.errors + v.warnings : v.errors;
@@ -3341,8 +3367,8 @@ const COMMAND_SPECS = [
   { name: 'camera', effects: ['read'], usage: 'blender-cli camera [name] [--blend f] [--frame N]',
     flags: [BLEND_FLAGS[0], FL('frame', 'N', 'frame at which to evaluate an animated camera')],
     summary: 'Report camera intrinsics K, Blender and OpenCV extrinsics, pixel/sensor metadata, coordinate convention and a principal-point reprojection check.' },
-  { name: 'verify', effects: ['read'], usage: 'blender-cli verify [--blend f] [--tolerance 0.001] [--fail-on error|warn|none] [--no-mesh]',
-    flags: [BLEND_FLAGS[0], FL('tolerance', 'units', 'overlap depth that counts'), FL('fail-on', 'tier', 'which finding tier makes exit 1 (default error)'), FL('no-mesh', null, 'skip the per-mesh bmesh pass')],
+  { name: 'verify', effects: ['read'], usage: 'blender-cli verify [--blend f] [--tolerance 0.001] [--fail-on error|warn|none] [--no-mesh] [--min-size-m N] [--max-size-m N]',
+    flags: [BLEND_FLAGS[0], FL('tolerance', 'units', 'overlap depth that counts'), FL('fail-on', 'tier', 'which finding tier makes exit 1 (default error)'), FL('no-mesh', null, 'skip the per-mesh bmesh pass'), FL('min-size-m', 'N', 'minimum largest mesh world dimension in metres'), FL('max-size-m', 'N', 'maximum largest mesh world dimension in metres')],
     summary: 'Lint the scene: missing camera, empty meshes, bad transforms, real overlaps, off-camera objects, plus mesh health (loose geometry, non-manifold, zero-area faces, winding, convex colliders, modifier order).' },
   { name: 'snapshot', effects: ['files'], usage: 'blender-cli snapshot [--blend f] --out sheet.png [--views front,right,top,persp] [--res 512x384] [--shading random|material|solid] [--frame N]',
     flags: [BLEND_FLAGS[0], FL('out', 'path', 'PNG contact sheet to write'), FL('views', 'list', 'front back right left top bottom persp'), FL('res', 'WxH', 'tile size'), FL('shading', 'mode', 'random | material | solid'), FL('frame', 'N', 'frame to snapshot'), FL('bg', '0..1', 'sheet background grey')],
@@ -3520,7 +3546,7 @@ Usage: blender-cli <command> [args] [--blender <path>] [--timeout <sec>] [--addo
   nodes find [--kind geometry|shader|compositor|all] [--search pattern] [--limit N]
   nodes inspect [--group pattern] [--blend f]        discover types or inspect a bounded node graph
   camera [name] [--blend f] [--frame N]              K matrix + Blender/OpenCV extrinsics and reprojection check
-  verify [--blend f] [--tolerance 0.001] [--fail-on error|warn|none] [--no-mesh]
+  verify [--blend f] [--tolerance 0.001] [--fail-on error|warn|none] [--no-mesh] [--min-size-m N] [--max-size-m N]
                                lint the scene before you spend a render on it: missing camera,
                                empty meshes, NaN/degenerate transforms, unapplied non-uniform
                                scale, off-camera objects, real (not merely touching) overlaps,

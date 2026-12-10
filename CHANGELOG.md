@@ -2,6 +2,7 @@
 ## 0.10.0 (unreleased)
 
 ### Added
+- `scene` and `verify` report scene unit settings. `verify --min-size-m` and `--max-size-m` enforce explicit physical limits on each mesh's largest world dimension.
 - `compare-image` compares equal-size images with decoded RGBA RMSE, MAE, maximum error and changed-pixel counts; `--max-rmse` sets the passing threshold.
 - Single PNG animations accept `--manifest` and `--resume`, record every completed frame and skip it only when input, dependency, settings and frame hashes match. Corrupted frames are rendered again.
 - Model imports accept `--options` as JSON or `@file`, validate values against the running importer and protect CLI-owned output paths. Single and batch results report the options.

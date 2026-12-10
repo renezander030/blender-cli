@@ -113,6 +113,18 @@ img.filepath_raw=${JSON.stringify(actual)}; img.save()`]);
     bad(['compare-image', actual, reference, '--max-rmse', 'NaN'], /max-rmse/);
     assert.deepEqual([hash(actual), hash(reference)], before);
   });
+  check(5, 'physical size limits use the saved scene unit scale', () => {
+    good(['exec', 'bpy.context.scene.unit_settings.system="METRIC"\nbpy.context.scene.unit_settings.scale_length=0.001', '--blend', scene(), '--save', SOURCE]);
+    const units = good(['scene', '--blend', SOURCE]).result.units;
+    assert.equal(units.system, 'METRIC'); assert.ok(Math.abs(units.scale_length - 0.001) < 1e-8);
+    const small = bad(['verify', '--blend', SOURCE, '--min-size-m', '0.01'], /verify failed/).result.verified;
+    const finding = small.findings.find(f => f.check === 'physical_size_below_min');
+    assert.equal(finding.object, 'Asset'); assert.ok(Math.abs(finding.size_m - 0.002) < 1e-8);
+    good(['verify', '--blend', SOURCE, '--min-size-m', '0.001', '--max-size-m', '0.003']);
+    bad(['verify', '--blend', SOURCE, '--max-size-m', '0.001'], /verify failed/);
+    bad(['verify', '--blend', SOURCE, '--max-size-m', 'Infinity'], /finite/);
+    bad(['verify', '--min-size-m', '2', '--max-size-m', '1'], /minimum/);
+  });
 } finally { rmSync(WORK, { recursive: true, force: true }); }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
