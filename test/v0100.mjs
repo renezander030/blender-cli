@@ -95,6 +95,24 @@ try {
     bad([...changed, '--resume'], /inputs.*changed|settings.*changed/);
     bad(['render', '--blend', scene(), '--animation', '--out', join(WORK, 'movie.mp4'), '--manifest', ledger, '--resume'], /PNG sequence/);
   });
+  check(4, 'image comparison measures known pixels and preserves both inputs', () => {
+    const actual = join(WORK, 'actual.png'), reference = join(WORK, 'reference.png');
+    good(['exec', `img = bpy.data.images.new("pixels", width=2, height=2, alpha=True)
+img.pixels.foreach_set([1.0,1.0,1.0,1.0] * 4)
+img.file_format="PNG"; img.filepath_raw=${JSON.stringify(reference)}; img.save()
+img.pixels.foreach_set([0.0,0.0,0.0,1.0] + [1.0,1.0,1.0,1.0] * 3)
+img.filepath_raw=${JSON.stringify(actual)}; img.save()`]);
+    const before = [hash(actual), hash(reference)];
+    const same = good(['compare-image', reference, reference]).result.comparison;
+    assert.equal(same.rmse, 0); assert.equal(same.differing_pixels, 0);
+    const diff = good(['compare-image', actual, reference, '--max-rmse', '1']).result.comparison;
+    assert.equal(diff.differing_pixels, 1);
+    assert.ok(Math.abs(diff.rmse - Math.sqrt(3 / 16)) < 1e-6, JSON.stringify(diff));
+    assert.equal(diff.mae, 3 / 16);
+    bad(['compare-image', actual, reference], /exceeds/);
+    bad(['compare-image', actual, reference, '--max-rmse', 'NaN'], /max-rmse/);
+    assert.deepEqual([hash(actual), hash(reference)], before);
+  });
 } finally { rmSync(WORK, { recursive: true, force: true }); }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

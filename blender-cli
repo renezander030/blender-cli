@@ -1528,6 +1528,33 @@ result["lights"] = [o.name for o in sc.objects if o.type == "LIGHT"]`;
   reply(r, ctx);
 };
 
+commands['compare-image'] = async (args, ctx) => {
+  const { flags, positional } = fdn.parseArgs(args, ['max-rmse', ...COMMON_FLAGS]);
+  if (positional.length !== 2) fail({ error: 'provide actual and reference images', usage: 'blender-cli compare-image <actual> <reference> [--max-rmse N]' }, ctx);
+  const limit = flags['max-rmse'] === undefined ? 0 : Number(flags['max-rmse']);
+  if (flags['max-rmse'] === true || !Number.isFinite(limit) || limit < 0) fail({ error: '--max-rmse must be a finite non-negative number' }, ctx);
+  const paths = positional.map(p => resolve(p));
+  for (const path of paths) if (!existsSync(path)) fail({ error: `image not found: ${path}` }, ctx);
+  const body = `images = [bpy.data.images.load(p, check_existing=False) for p in PARAMS["paths"]]
+if tuple(images[0].size) != tuple(images[1].size): raise RuntimeError("image dimensions do not match")
+w, h = images[0].size
+if w <= 0 or h <= 0: raise RuntimeError("image has no pixels")
+pixels = [list(img.pixels[:]) for img in images]
+if any(len(p) != w * h * 4 for p in pixels): raise RuntimeError("image does not expose RGBA pixels")
+if any(not math.isfinite(v) for p in pixels for v in p): raise RuntimeError("image contains non-finite pixel values")
+delta = [a - b for a, b in zip(*pixels)]
+rmse = math.sqrt(sum(d*d for d in delta) / len(delta))
+result["comparison"] = {"actual": PARAMS["paths"][0], "reference": PARAMS["paths"][1], "width": w, "height": h,
+    "pixels": w*h, "channels": "RGBA", "values": "Blender-decoded floating-point pixels",
+    "color_spaces": [img.colorspace_settings.name for img in images],
+    "rmse": rmse, "mae": sum(abs(d) for d in delta) / len(delta), "max_error": max(abs(d) for d in delta),
+    "differing_pixels": sum(any(delta[i:i+4]) for i in range(0, len(delta), 4)),
+    "max_rmse": PARAMS["limit"], "passed": rmse <= PARAMS["limit"]}`;
+  const r = runBlender(body, { params: { paths, limit }, flags });
+  if (r.ok && !r.result.comparison.passed) { r.ok = false; r.error = `image RMSE ${r.result.comparison.rmse} exceeds ${limit}`; }
+  reply(r, ctx);
+};
+
 // `nodes find|inspect` — discover the node vocabulary exposed by this exact
 // Blender build, or inspect a bounded graph rather than dumping an entire file.
 const NODES_BODY = `import fnmatch
@@ -3286,6 +3313,9 @@ const COMMON_SPEC_FLAGS = [
 const BLEND_FLAGS = [FL('blend', 'path', 'the .blend to load (else an empty scene)'), FL('save', 'path', 'write the resulting .blend; a replaced file is kept as .blend1'), FL('no-backup', null, 'with --save: do not keep the replaced file as .blend1')];
 const DIFF_FLAG = FL('diff', null, 'report the objects and scene settings the command changed');
 const COMMAND_SPECS = [
+  { name: 'compare-image', effects: ['read'], usage: 'blender-cli compare-image <actual> <reference> [--max-rmse N]',
+    flags: [FL('max-rmse', 'N', 'maximum RGBA RMSE; default 0 requires identical decoded pixels')],
+    summary: 'Compare equal-size images using decoded pixel MAE, RMSE, maximum error and changed pixel count. Numeric comparison, without a perceptual or semantic equivalence claim.' },
   { name: 'diff', effects: ['read'], usage: 'blender-cli diff <before.blend> <after.blend> [--frame N] [--tolerance N] [--fail-on-change]',
     flags: [FL('frame', 'N', 'compare both scenes at this frame'), FL('tolerance', 'N', 'transform/bounds comparison tolerance, default 0.000001'), FL('fail-on-change', null, 'exit 1 when compared state differs')],
     summary: 'Read-only comparison of object names, hierarchy, transforms, evaluated geometry, bounds, material assignments and scene settings.' },
@@ -3485,6 +3515,7 @@ Usage: blender-cli <command> [args] [--blender <path>] [--timeout <sec>] [--addo
   diff <before.blend> <after.blend> [--frame N] [--tolerance N] [--fail-on-change]
   assets search [query] [--type hdri|texture|model] [--category name]
   receipt verify <receipt.json>
+  compare-image <actual> <reference> [--max-rmse N]  numeric RGBA image comparison
   scene [--blend f]            dump objects / frame range / engine / materials / keyframes as JSON
   nodes find [--kind geometry|shader|compositor|all] [--search pattern] [--limit N]
   nodes inspect [--group pattern] [--blend f]        discover types or inspect a bounded node graph
