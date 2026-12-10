@@ -1,4 +1,9 @@
 # Changelog
+## 0.10.0 (unreleased)
+
+### Fixed
+- Safe mode refuses external image-editor and animation-player access, including computed attribute lookups.
+
 ## 0.9.0 (unreleased)
 
 The 129-check suite passes on Blender 4.3.2 and 5.2.0.

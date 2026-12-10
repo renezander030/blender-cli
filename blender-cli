@@ -972,7 +972,7 @@ BANNED_ATTRS = {"system", "popen", "spawnl", "spawnv", "spawnve", "fork", "execl
     "addon_install", "addon_enable", "addon_remove", "package_install", "package_install_files", "url_open",
     "driver_namespace", "save_as_mainfile", "save_mainfile", "distutils", "f2py", "ctypeslib", "exec_command", "codecs",
     "f_globals", "f_locals", "f_back", "gi_frame", "cr_frame", "tb_frame", "attrgetter", "methodcaller", "reload",
-    "app_template_install", "keyconfig_import",
+    "app_template_install", "keyconfig_import", "external_edit", "image_editor", "animation_player", "play_rendered_anim",
     # module objects that allowed modules re-export (contextlib.os, typing.sys, ...)
     "os", "sys", "subprocess", "shutil", "importlib", "builtins", "ctypes", "socket", "pathlib", "io", "posix", "nt",
     "signal", "multiprocessing", "threading", "runpy", "pickle", "marshal", "gc", "inspect", "tempfile", "platform",
