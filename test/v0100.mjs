@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Regression checks for validated imports, resumable renders and scene review.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
