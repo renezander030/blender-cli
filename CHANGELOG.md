@@ -2,6 +2,7 @@
 ## 0.10.0 (unreleased)
 
 ### Added
+- `keyframe --easing` sets auto, ease-in, ease-out or ease-in-out on live RNA-supported easing curves. Without `--interp`, it selects sine interpolation; incompatible linear, constant and Bezier combinations fail clearly.
 - `api operator <module.name>` inspects live parameter types, defaults, ranges and static enum items without invoking the operator.
 - `scene` and `verify` report scene unit settings. `verify --min-size-m` and `--max-size-m` enforce explicit physical limits on each mesh's largest world dimension.
 - `compare-image` compares equal-size images with decoded RGBA RMSE, MAE, maximum error and changed-pixel counts; `--max-rmse` sets the passing threshold.

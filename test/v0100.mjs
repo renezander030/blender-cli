@@ -136,6 +136,21 @@ img.filepath_raw=${JSON.stringify(actual)}; img.save()`]);
     bad(['api', 'operator', 'wm.not_an_operator'], /RNA|operator/i);
     bad(['api', 'operator', 'wm.obj_import', '--limit', '0'], /limit/);
   });
+  check(7, 'keyframe easing controls the saved curve and evaluated midpoint', () => {
+    const r = good(['keyframe', '--json', JSON.stringify([
+      { object: 'Asset', frame: 1, value: [0, 0, 0] },
+      { object: 'Asset', frame: 11, value: [1, 0, 0], easing: 'ease_out' },
+    ]), '--interp', 'sine', '--easing', 'ease_in', '--blend', scene(), '--save', SOURCE]);
+    assert.equal(r.result.keyed[0].interpolation, 'SINE');
+    assert.equal(r.result.keyed[0].easing, 'EASE_IN');
+    assert.equal(r.result.keyed[1].easing, 'EASE_OUT');
+    const probe = good(['exec', 'bpy.context.scene.frame_set(6)\nresult["x"] = bpy.data.objects["Asset"].location.x', '--blend', SOURCE]);
+    assert.ok(probe.result.x > 0.2 && probe.result.x < 0.4, JSON.stringify(probe));
+    const automatic = good(['keyframe', 'Asset', '--frame', '21', '--value', '2,0,0', '--easing', 'ease_in_out', '--blend', SOURCE]);
+    assert.equal(automatic.result.keyed[0].interpolation, 'SINE');
+    bad(['keyframe', 'Asset', '--frame', '1', '--easing', 'banana', '--blend', SOURCE], /easing/);
+    bad(['keyframe', 'Asset', '--frame', '1', '--interp', 'linear', '--easing', 'ease_in', '--blend', SOURCE], /easing interpolation/);
+  });
 } finally { rmSync(WORK, { recursive: true, force: true }); }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

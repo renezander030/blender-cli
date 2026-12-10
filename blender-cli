@@ -3069,20 +3069,30 @@ for op in PARAMS["ops"]:
     if not owner.keyframe_insert(data_path=attr, frame=frame):
         raise RuntimeError("keyframe_insert failed for %s.%s at frame %d" % (o.name, path, frame))
     interp = str(op.get("interp") or PARAMS.get("interp") or "").upper()
+    easing = str(op.get("easing") or PARAMS.get("easing") or "").upper().replace("-", "_")
+    if easing:
+        if easing not in bpy.types.Keyframe.bl_rna.properties["easing"].enum_items.keys():
+            raise RuntimeError("--easing must be auto|ease_in|ease_out|ease_in_out")
+        if not interp: interp = "SINE"
+        if interp in ("LINEAR", "BEZIER", "CONSTANT"):
+            raise RuntimeError("--easing needs an easing interpolation such as sine, quad or cubic")
     if interp:
-        if interp not in ("LINEAR", "BEZIER", "CONSTANT"): raise RuntimeError("--interp must be linear|bezier|constant")
+        if interp not in bpy.types.Keyframe.bl_rna.properties["interpolation"].enum_items.keys():
+            raise RuntimeError("--interp is not supported by this Blender")
         holder = owner if hasattr(owner, "animation_data") else o
         fc_path = attr if holder is owner and owner is not o else path
         for fc in _fcurves(holder):
             if fc.data_path == fc_path:
                 for kp in fc.keyframe_points:
-                    if abs(kp.co.x - frame) < 1e-6: kp.interpolation = interp
+                    if abs(kp.co.x - frame) < 1e-6:
+                        kp.interpolation = interp
+                        if easing: kp.easing = easing
     if extend:
         if frame > sc.frame_end: sc.frame_end = frame; result["frame_end_extended"] = frame
         if frame < sc.frame_start: sc.frame_start = frame; result["frame_start_extended"] = frame
     if o.name not in touched: touched.append(o.name)
     cur = getattr(owner, attr)
-    keyed.append({"object": o.name, "prop": path, "frame": frame,
+    keyed.append({"object": o.name, "prop": path, "frame": frame, "interpolation": interp or None, "easing": easing or None,
         "value": [round(float(v), 4) for v in cur] if hasattr(cur, "__len__") else round(float(cur), 4)})
 result["keyed"] = keyed
 def _summary(o):
@@ -3180,22 +3190,24 @@ commands.add = async (args, ctx) => {
 };
 
 commands.keyframe = async (args, ctx) => {
-  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'prop', 'frame', 'value', 'interp', 'json', ...COMMON_FLAGS]);
-  const usage = 'blender-cli keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z] [--interp linear|bezier|constant] [--no-extend] [--blend f] [--save f]   |   keyframe --json \'[{"object":"Cube","prop":"location","frame":1,"value":[0,0,0]}, ...]\'';
+  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'prop', 'frame', 'value', 'interp', 'easing', 'json', ...COMMON_FLAGS]);
+  const usage = 'blender-cli keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z] [--interp linear|bezier|constant|sine|quad|...] [--easing auto|ease_in|ease_out|ease_in_out] [--no-extend] [--blend f] [--save f]   |   keyframe --json \'[{"object":"Cube","prop":"location","frame":1,"value":[0,0,0]}, ...]\'';
   let ops;
   try {
     if (flags.json !== undefined) ops = parseJsonOps(flags.json, 'keyframe');
     else {
       if (!positional[0]) throw new Error('missing object name');
       if (flags.frame === undefined) throw new Error('missing --frame');
-      ops = [{ object: positional[0], prop: flags.prop, frame: flags.frame, value: flags.value, interp: flags.interp }];
+      ops = [{ object: positional[0], prop: flags.prop, frame: flags.frame, value: flags.value, interp: flags.interp, easing: flags.easing }];
     }
     for (const op of ops) {
       if (!op.object) throw new Error('every keyframe needs an object name');
       if (op.frame === undefined || op.frame === true || !Number.isInteger(Number(op.frame))) throw new Error(`invalid frame: ${op.frame} (an integer)`);
     }
   } catch (e) { fail({ error: e.message, usage }, ctx); }
-  const params = { ops, extend: !flags['no-extend'], interp: typeof flags.interp === 'string' ? flags.interp : null };
+  if (flags.easing === true) fail({ error: 'missing value for --easing' }, ctx);
+  const params = { ops, extend: !flags['no-extend'], interp: typeof flags.interp === 'string' ? flags.interp : null,
+    easing: typeof flags.easing === 'string' ? flags.easing : null };
   const r = runBlender(KEYFRAME_BODY, { blend: flags.blend, save: flags.save, params, flags });
   reply(r, ctx);
 };
@@ -3417,8 +3429,8 @@ const COMMAND_SPECS = [
   { name: 'add', effects: ['scene'], usage: 'blender-cli add <kind> [--name N] [--at x,y,z] [--rot x,y,z] [--size N] [--scale x,y,z] [--look-at x,y,z] [--type T] [--energy N] [--color c] [--text T] [--lens mm] [--blend f] [--save f] | add --json "[...]"',
     flags: [...BLEND_FLAGS, FL('name', 'N', 'object name'), FL('at', 'x,y,z', 'location'), FL('rot', 'x,y,z', 'rotation in degrees'), FL('size', 'N', 'primitive size'), FL('scale', 'x,y,z', 'scale'), FL('look-at', 'x,y,z', 'aim a camera or light at this point'), FL('type', 'T', 'light type: sun | point | spot | area'), FL('energy', 'N', 'light power'), FL('color', 'r,g,b|#hex', 'light or object colour'), FL('text', 'T', 'body of a text object'), FL('lens', 'mm', 'camera focal length'), FL('json', 'list', 'batch of ops in one launch: [{"what":"cube","name":"A","at":[0,0,1]}]'), DIFF_FLAG],
     summary: 'Add a primitive (cube sphere icosphere plane cylinder cone torus monkey), camera, light, empty or text by name, in one Blender launch; returns the resulting objects.' },
-  { name: 'keyframe', effects: ['scene'], usage: 'blender-cli keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z] [--interp linear|bezier|constant] [--no-extend] [--blend f] [--save f] | keyframe --json "[...]"',
-    flags: [...BLEND_FLAGS, FL('frame', 'N', 'frame to key'), FL('prop', 'name', 'location | rotation | scale | a data path (default location)'), FL('value', 'x,y,z', 'value to set before keying'), FL('interp', 'mode', 'linear | bezier | constant'), FL('json', 'list', 'batch of keys in one launch'), FL('no-extend', null, 'do not grow the scene frame range to the keyed frame'), DIFF_FLAG],
+  { name: 'keyframe', effects: ['scene'], usage: 'blender-cli keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z] [--interp linear|bezier|constant|sine|quad|...] [--easing auto|ease_in|ease_out|ease_in_out] [--no-extend] [--blend f] [--save f] | keyframe --json "[...]"',
+    flags: [...BLEND_FLAGS, FL('frame', 'N', 'frame to key'), FL('prop', 'name', 'location | rotation | scale | a data path (default location)'), FL('value', 'x,y,z', 'value to set before keying'), FL('interp', 'mode', 'live Blender interpolation: linear, bezier, constant, sine, quad, cubic, ...'), FL('easing', 'mode', 'auto | ease_in | ease_out | ease_in_out; defaults interpolation to sine'), FL('json', 'list', 'batch of keys in one launch'), FL('no-extend', null, 'do not grow the scene frame range to the keyed frame'), DIFF_FLAG],
     summary: 'Set a property and insert a keyframe on a named object (rotation in degrees); works on both legacy and slotted actions; returns per-object keyframe counts.' },
   { name: 'material', effects: ['scene'], usage: 'blender-cli material <object> [--name M] [--color r,g,b|#hex] [--roughness 0..1] [--metallic 0..1] [--alpha 0..1] [--emission r,g,b|#hex] [--emission-strength N] [--blend f] [--save f]',
     flags: [...BLEND_FLAGS, FL('name', 'M', 'material name (created if missing)'), FL('color', 'r,g,b|#hex', 'base colour'), FL('roughness', '0..1', 'roughness'), FL('metallic', '0..1', 'metallic'), FL('alpha', '0..1', 'alpha'), FL('emission', 'r,g,b|#hex', 'emission colour'), FL('emission-strength', 'N', 'emission strength'), DIFF_FLAG],
@@ -3602,7 +3614,7 @@ Usage: blender-cli <command> [args] [--blender <path>] [--timeout <sec>] [--addo
       [--type sun|point|spot|area] [--energy N] [--color r,g,b] [--text "..."] [--blend f] [--save f]
   add --json '[{"what":"cube","name":"A","at":[0,0,1]}, ...]'   many objects in ONE launch
   keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z]
-      [--interp linear|bezier|constant] [--no-extend] [--blend f] [--save f]   (rotation in degrees)
+      [--interp linear|bezier|constant|sine|quad|...] [--easing auto|ease_in|ease_out|ease_in_out] [--no-extend] [--blend f] [--save f]   (rotation in degrees)
   keyframe --json '[{"object":"A","prop":"location","frame":1,"value":[0,0,0]}, ...]'
   material <object> [--name M] [--color r,g,b|#hex] [--roughness x] [--metallic x] [--alpha x]
       [--emission r,g,b] [--emission-strength x] [--blend f] [--save f]
