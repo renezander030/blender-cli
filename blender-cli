@@ -1561,6 +1561,41 @@ result["comparison"] = {"actual": PARAMS["paths"][0], "reference": PARAMS["paths
   reply(r, ctx);
 };
 
+commands.api = async (args, ctx) => {
+  const { flags, positional } = fdn.parseArgs(args, ['limit', ...COMMON_FLAGS]);
+  const [mode, name] = positional;
+  if (mode !== 'operator' || positional.length !== 2 || !/^[a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*$/.test(name || '')) {
+    fail({ error: 'provide an operator identifier such as wm.obj_import', usage: 'blender-cli api operator <module.name> [--limit N]' }, ctx);
+  }
+  const limit = flags.limit === undefined ? 100 : Number(flags.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) fail({ error: '--limit must be an integer from 1 to 500' }, ctx);
+  const body = `module, name = PARAMS["operator"].split(".")
+op = getattr(getattr(bpy.ops, module), name)
+rna = op.get_rna_type()
+properties = []
+for p in rna.properties:
+    if p.identifier == "rna_type": continue
+    row = {"identifier": p.identifier, "name": p.name, "description": p.description, "type": p.type}
+    if p.type in ("BOOLEAN", "INT", "FLOAT", "STRING", "ENUM"):
+        value = list(p.default_array) if getattr(p, "is_array", False) else getattr(p, "default", None)
+        if isinstance(value, set): value = sorted(value)
+        row["default"] = value
+    if p.type in ("INT", "FLOAT"):
+        row["min"] = p.hard_min; row["max"] = p.hard_max
+    if p.type == "ENUM":
+        row["enum"] = [{"identifier": x.identifier, "name": x.name, "description": x.description} for x in p.enum_items]
+        row["enum_flag"] = p.is_enum_flag
+    row["array_length"] = getattr(p, "array_length", 0)
+    properties.append(row)
+result["operator"] = PARAMS["operator"]
+result["description"] = rna.description
+result["bpy_version"] = list(bpy.app.version)
+result["properties"] = properties[:PARAMS["limit"]]
+result["matched"] = len(properties); result["returned"] = len(result["properties"])
+result["invoked"] = False`;
+  reply(runBlender(body, { params: { operator: name, limit }, flags }), ctx);
+};
+
 // `nodes find|inspect` — discover the node vocabulary exposed by this exact
 // Blender build, or inspect a bounded graph rather than dumping an entire file.
 const NODES_BODY = `import fnmatch
@@ -3339,6 +3374,9 @@ const COMMON_SPEC_FLAGS = [
 const BLEND_FLAGS = [FL('blend', 'path', 'the .blend to load (else an empty scene)'), FL('save', 'path', 'write the resulting .blend; a replaced file is kept as .blend1'), FL('no-backup', null, 'with --save: do not keep the replaced file as .blend1')];
 const DIFF_FLAG = FL('diff', null, 'report the objects and scene settings the command changed');
 const COMMAND_SPECS = [
+  { name: 'api', effects: ['read'], usage: 'blender-cli api operator <module.name> [--limit N]',
+    flags: [FL('limit', 'N', 'maximum properties returned, 1..500; default 100')],
+    summary: 'Inspect live operator parameter types, defaults, ranges and available static enum items without invoking the operator.' },
   { name: 'compare-image', effects: ['read'], usage: 'blender-cli compare-image <actual> <reference> [--max-rmse N]',
     flags: [FL('max-rmse', 'N', 'maximum RGBA RMSE; default 0 requires identical decoded pixels')],
     summary: 'Compare equal-size images using decoded pixel MAE, RMSE, maximum error and changed pixel count. Numeric comparison, without a perceptual or semantic equivalence claim.' },
@@ -3542,6 +3580,7 @@ Usage: blender-cli <command> [args] [--blender <path>] [--timeout <sec>] [--addo
   assets search [query] [--type hdri|texture|model] [--category name]
   receipt verify <receipt.json>
   compare-image <actual> <reference> [--max-rmse N]  numeric RGBA image comparison
+  api operator <module.name> [--limit N]            inspect live Blender operator parameters
   scene [--blend f]            dump objects / frame range / engine / materials / keyframes as JSON
   nodes find [--kind geometry|shader|compositor|all] [--search pattern] [--limit N]
   nodes inspect [--group pattern] [--blend f]        discover types or inspect a bounded node graph

@@ -125,6 +125,17 @@ img.filepath_raw=${JSON.stringify(actual)}; img.save()`]);
     bad(['verify', '--blend', SOURCE, '--max-size-m', 'Infinity'], /finite/);
     bad(['verify', '--min-size-m', '2', '--max-size-m', '1'], /minimum/);
   });
+  check(6, 'operator discovery returns live parameter types without invoking the operator', () => {
+    const r = good(['api', 'operator', 'wm.obj_import', '--limit', '500']).result;
+    assert.equal(r.operator, 'wm.obj_import');
+    const scale = r.properties.find(p => p.identifier === 'global_scale');
+    assert.equal(scale.type, 'FLOAT'); assert.equal(scale.default, 1);
+    assert.ok(r.properties.some(p => p.identifier === 'filepath' && p.type === 'STRING'));
+    assert.equal(good(['api', 'operator', 'wm.save_as_mainfile', '--limit', '1']).result.returned, 1);
+    bad(['api', 'operator', 'wm.obj_import()'], /identifier/);
+    bad(['api', 'operator', 'wm.not_an_operator'], /RNA|operator/i);
+    bad(['api', 'operator', 'wm.obj_import', '--limit', '0'], /limit/);
+  });
 } finally { rmSync(WORK, { recursive: true, force: true }); }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
