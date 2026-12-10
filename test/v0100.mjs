@@ -151,6 +151,26 @@ img.filepath_raw=${JSON.stringify(actual)}; img.save()`]);
     bad(['keyframe', 'Asset', '--frame', '1', '--easing', 'banana', '--blend', SOURCE], /easing/);
     bad(['keyframe', 'Asset', '--frame', '1', '--interp', 'linear', '--easing', 'ease_in', '--blend', SOURCE], /easing interpolation/);
   });
+  check(8, 'execution journals bind input and output without retaining code or errors', () => {
+    const journal = join(WORK, 'history.jsonl');
+    const before = hash(scene());
+    const code = 'result["secret_marker"] = "not-for-journal"\nbpy.data.objects["Asset"].location.x += 1';
+    good(['exec', code, '--blend', SOURCE, '--save', SOURCE, '--journal', journal]);
+    let rows = readFileSync(journal, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 1); assert.equal(rows[0].source.sha256, before);
+    assert.equal(rows[0].saved.sha256, hash(SOURCE));
+    assert.equal(rows[0].code_sha256, createHash('sha256').update(code).digest('hex'));
+    assert.equal(rows[0].ok, true);
+    bad(['exec', 'raise RuntimeError("private-error")', '--blend', SOURCE, '--journal', journal], /private-error/);
+    rows = readFileSync(journal, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 2); assert.equal(rows[1].ok, false);
+    assert.ok(!readFileSync(journal, 'utf8').includes('not-for-journal'));
+    assert.ok(!readFileSync(journal, 'utf8').includes('private-error'));
+    bad(['exec', 'pass', '--journal', journal, '--detach'], /journal.*detach|detached/);
+    const script = join(WORK, 'code.jsonl'); writeFileSync(script, 'result["x"] = 1');
+    bad(['run', script, '--journal', script], /overwrite|source/);
+    assert.equal(readFileSync(script, 'utf8'), 'result["x"] = 1');
+  });
 } finally { rmSync(WORK, { recursive: true, force: true }); }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
