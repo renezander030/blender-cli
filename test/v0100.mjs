@@ -54,6 +54,23 @@ try {
     bad(['exec', 'g = getattr\ng(bpy.ops.image, "external_" + "edit")', '--safe'], /blocked/);
     good(['exec', 'result["objects"] = len(bpy.data.objects)', '--safe']);
   });
+  check(2, 'import options change real geometry and reject invalid or reserved values', () => {
+    const obj = join(WORK, 'asset.obj'), saved = join(WORK, 'imported.blend');
+    good(['export', obj, '--blend', scene()]);
+    const options = join(WORK, 'import-options.json');
+    writeFileSync(options, JSON.stringify({ global_scale: 0.1 }));
+    const r = good(['import', obj, '--options', '@' + options, '--save', saved]);
+    assert.deepEqual(r.result.import_options, { global_scale: 0.1 });
+    const name = r.result.imported.objects.find(o => o.type === 'MESH').name;
+    const probe = good(['exec', `result["size"] = max(bpy.data.objects[${JSON.stringify(name)}].dimensions)`, '--blend', saved]);
+    assert.ok(Math.abs(probe.result.size - 0.2) < 1e-5, JSON.stringify(probe));
+    const batch = good(['import', '--batch', obj, '--options', '{"global_scale":0.1}']);
+    assert.equal(batch.result.imported_batch.succeeded, 1);
+    assert.deepEqual(batch.result.import_options, { global_scale: 0.1 });
+    bad(['import', obj, '--options', '{"global_scale":"small"}'], /invalid type/);
+    bad(['import', obj, '--options', '{"filepath":"other.obj"}'], /controlled by the CLI/);
+    bad(['import', obj, '--options', '[]'], /JSON object/);
+  });
 } finally { rmSync(WORK, { recursive: true, force: true }); }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

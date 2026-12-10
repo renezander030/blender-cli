@@ -1,6 +1,9 @@
 # Changelog
 ## 0.10.0 (unreleased)
 
+### Added
+- Model imports accept `--options` as JSON or `@file`, validate values against the running importer and protect CLI-owned output paths. Single and batch results report the options.
+
 ### Fixed
 - Safe mode refuses external image-editor and animation-player access, including computed attribute lookups.
 

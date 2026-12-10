@@ -817,17 +817,48 @@ async function polyhavenDownload(assetId, { type, res, maps = null }) {
 // `generate --import`. Reads PARAMS["file"].
 // Shared by single and batch import: run the importer for the extension, refuse
 // an operator that did not finish, and describe what arrived with its hierarchy.
-const IMPORT_HELPERS = `def _import_file(p):
+const OPERATOR_OPTIONS_HELPER = `def _operator_options(op, options, reserved, kind):
+    props = op.get_rna_type().properties
+    validated = {}
+    for key, value in options.items():
+        if key in reserved: raise RuntimeError(kind + " option is controlled by the CLI: " + key)
+        if key not in props or key == "rna_type": raise RuntimeError("unknown " + kind + " option for this Blender/format: " + key)
+        prop = props[key]
+        def scalar(v):
+            if prop.type == "BOOLEAN": return isinstance(v, bool)
+            if prop.type == "INT": return type(v) is int and prop.hard_min <= v <= prop.hard_max
+            if prop.type == "FLOAT": return type(v) in (int, float) and math.isfinite(v) and prop.hard_min <= v <= prop.hard_max
+            if prop.type == "STRING": return isinstance(v, str)
+            if prop.type == "ENUM": return isinstance(v, str) and v in prop.enum_items.keys()
+            return False
+        if prop.type == "ENUM" and prop.is_enum_flag:
+            valid = isinstance(value, list) and all(scalar(v) for v in value)
+            value = set(value) if valid else value
+        elif prop.is_array:
+            valid = isinstance(value, list) and len(value) == prop.array_length and all(scalar(v) for v in value)
+        else: valid = scalar(value)
+        if not valid: raise RuntimeError("invalid type, range or enum value for " + kind + " option: " + key)
+        validated[key] = value
+    return validated
+`;
+
+const IMPORT_HELPERS = `${OPERATOR_OPTIONS_HELPER}def _import(op, path):
+    options = PARAMS.get("options") or {}
+    validated = _operator_options(op, options, {"filepath", "directory", "files", "filter_glob"}, "import")
+    state = op(**{"filepath": path, **validated})
+    result["import_options"] = options
+    return state
+def _import_file(p):
     ext = p.lower().rsplit(".", 1)[-1]
     wm = dir(bpy.ops.wm)
-    if ext in ("glb", "gltf"): state = bpy.ops.import_scene.gltf(filepath=p)
-    elif ext == "obj": state = (bpy.ops.wm.obj_import(filepath=p) if "obj_import" in wm else bpy.ops.import_scene.obj(filepath=p))
-    elif ext == "fbx": state = bpy.ops.import_scene.fbx(filepath=p)
-    elif ext == "stl": state = (bpy.ops.wm.stl_import(filepath=p) if "stl_import" in wm else bpy.ops.import_mesh.stl(filepath=p))
-    elif ext == "ply": state = (bpy.ops.wm.ply_import(filepath=p) if "ply_import" in wm else bpy.ops.import_mesh.ply(filepath=p))
-    elif ext in ("usd", "usda", "usdc", "usdz"): state = bpy.ops.wm.usd_import(filepath=p)
-    elif ext == "abc": state = bpy.ops.wm.alembic_import(filepath=p)
-    elif ext == "dae": state = bpy.ops.wm.collada_import(filepath=p)
+    if ext in ("glb", "gltf"): state = _import(bpy.ops.import_scene.gltf, p)
+    elif ext == "obj": state = (_import(bpy.ops.wm.obj_import, p) if "obj_import" in wm else _import(bpy.ops.import_scene.obj, p))
+    elif ext == "fbx": state = _import(bpy.ops.import_scene.fbx, p)
+    elif ext == "stl": state = (_import(bpy.ops.wm.stl_import, p) if "stl_import" in wm else _import(bpy.ops.import_mesh.stl, p))
+    elif ext == "ply": state = (_import(bpy.ops.wm.ply_import, p) if "ply_import" in wm else _import(bpy.ops.import_mesh.ply, p))
+    elif ext in ("usd", "usda", "usdc", "usdz"): state = _import(bpy.ops.wm.usd_import, p)
+    elif ext == "abc": state = _import(bpy.ops.wm.alembic_import, p)
+    elif ext == "dae": state = _import(bpy.ops.wm.collada_import, p)
     else: raise RuntimeError("unsupported format: ." + ext + " (glb gltf obj fbx stl ply usd usda usdc usdz abc dae)")
     if "FINISHED" not in state: raise RuntimeError("importer did not finish (%s): %s" % (", ".join(sorted(state)), p))
     return ext
@@ -1921,8 +1952,17 @@ _meta(result, sc)`;
 // Haven asset by id (model -> imported, hdri -> world environment, texture ->
 // wired PBR material). Reports what arrived so the agent can verify.
 commands.import = async (args, ctx) => {
-  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'type', 'res', 'maps', 'batch', 'strength', 'rotation', ...COMMON_FLAGS]);
+  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'type', 'res', 'maps', 'batch', 'strength', 'rotation', 'options', ...COMMON_FLAGS]);
   const src = positional[0];
+  let options = {};
+  try {
+    if (flags.options !== undefined) {
+      if (flags.options === true) throw new Error('missing value for --options');
+      const raw = String(flags.options);
+      options = JSON.parse(raw.startsWith('@') ? readFileSync(resolve(raw.slice(1)), 'utf8') : raw);
+      if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('--options must be a JSON object or @file.json');
+    }
+  } catch (e) { fail({ error: e.message }, ctx); }
   // World lighting for an HDRI: --strength (>= 0) and --rotation (degrees about Z).
   const world = {};
   if (flags.strength !== undefined) {
@@ -1937,7 +1977,7 @@ commands.import = async (args, ctx) => {
   }
   if (flags.batch) {
     const files = batchFiles(flags.batch, ctx);
-    const r = runBlender(MULTI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { files, allow_empty: !!flags['allow-empty'] }, flags });
+    const r = runBlender(MULTI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { files, options, allow_empty: !!flags['allow-empty'] }, flags });
     if (r.ok && r.result?.imported_batch?.failed > 0) {
       r.ok = false;
       r.error = `${r.result.imported_batch.failed} of ${r.result.imported_batch.total} file(s) failed to import`;
@@ -1957,9 +1997,10 @@ commands.import = async (args, ctx) => {
     catch (e) {
       fail({ error: e.message, hint: 'check the asset id on https://polyhaven.com, --type hdri|texture|model, --res 1k|2k|4k' }, ctx);
     }
+    if (dl.kind !== 'model' && flags.options !== undefined) fail({ error: '--options applies to model importers only' }, ctx);
     if (dl.kind !== 'hdri' && Object.keys(world).length) fail({ error: '--strength and --rotation apply to an HDRI import (.hdr, .exr or --type hdri)' }, ctx);
     const r = dl.kind === 'hdri' ? runBlender(HDRI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { path: dl.main, pack: !!flags.pack, ...world }, flags })
-      : dl.kind === 'model' ? runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: dl.main, pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags })
+      : dl.kind === 'model' ? runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: dl.main, options, pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags })
       : runBlender(TEXTURE_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { maps: dl.maps, material_name: assetId, pack: !!flags.pack }, flags });
     if (r.ok) r.result = { ...(r.result || {}), asset_id: assetId, asset_type: dl.kind, resolution: res,
       files: dl.files.length, cached: dl.cached, cache_dir: dl.cache_dir, provenance: dl.provenance,
@@ -1972,10 +2013,11 @@ commands.import = async (args, ctx) => {
   }
   const localExt = src.toLowerCase().split('.').pop();
   const hdri = flags.type === 'hdri' || ['hdr', 'exr'].includes(localExt);
+  if (hdri && flags.options !== undefined) fail({ error: '--options applies to model importers only' }, ctx);
   if (!hdri && Object.keys(world).length) fail({ error: '--strength and --rotation apply to an HDRI import (.hdr, .exr or --type hdri)' }, ctx);
   const r = hdri
     ? runBlender(HDRI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { path: resolve(src), pack: !!flags.pack, ...world }, flags })
-    : runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: resolve(src), pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags });
+    : runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: resolve(src), options, pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags });
   reply(r, ctx);
 };
 
@@ -2068,7 +2110,7 @@ commands.generate = async (args, ctx) => {
 // dimensions the target format actually carries, so STL is never accused of
 // losing materials it was never able to hold. --no-verify skips the readback,
 // --strict turns a degraded result into a non-zero exit.
-const EXPORT_BODY = `${FCURVES_HELPER}${SHA256_HELPER}${SOURCE_DEPENDENCIES}p = PARAMS["out"]; ext = p.lower().rsplit(".", 1)[-1]
+const EXPORT_BODY = `${OPERATOR_OPTIONS_HELPER}${FCURVES_HELPER}${SHA256_HELPER}${SOURCE_DEPENDENCIES}p = PARAMS["out"]; ext = p.lower().rsplit(".", 1)[-1]
 sel = bool(PARAMS.get("selected"))
 anim = PARAMS.get("animations") is not False
 os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
@@ -2168,30 +2210,10 @@ _scene_objs = [o for o in bpy.context.scene.objects if not sel or o.select_get()
 before = _census(_scene_objs)
 
 def _export(op, defaults):
-    props = op.get_rna_type().properties
     options = PARAMS.get("options") or {}
     reserved = {"filepath", "directory", "files", "check_existing", "export_format", "use_selection",
                 "export_selected_objects", "selected_objects_only", "export_animations", "bake_anim", "export_animation"}
-    validated = {}
-    for key, value in options.items():
-        if key in reserved: raise RuntimeError("export option is controlled by the CLI: " + key)
-        if key not in props or key == "rna_type": raise RuntimeError("unknown export option for this Blender/format: " + key)
-        prop = props[key]
-        def scalar(v):
-            if prop.type == "BOOLEAN": return isinstance(v, bool)
-            if prop.type == "INT": return type(v) is int and prop.hard_min <= v <= prop.hard_max
-            if prop.type == "FLOAT": return type(v) in (int, float) and math.isfinite(v) and prop.hard_min <= v <= prop.hard_max
-            if prop.type == "STRING": return isinstance(v, str)
-            if prop.type == "ENUM": return isinstance(v, str) and v in prop.enum_items.keys()
-            return False
-        if prop.type == "ENUM" and prop.is_enum_flag:
-            valid = isinstance(value, list) and all(scalar(v) for v in value)
-            value = set(value) if valid else value
-        elif prop.is_array:
-            valid = isinstance(value, list) and len(value) == prop.array_length and all(scalar(v) for v in value)
-        else: valid = scalar(value)
-        if not valid: raise RuntimeError("invalid type, range or enum value for export option: " + key)
-        validated[key] = value
+    validated = _operator_options(op, options, reserved, "export")
     state = op(**{**defaults, **validated})
     if "FINISHED" not in state: raise RuntimeError("export operator did not finish: " + str(state))
     result["export_options"] = options
@@ -3233,8 +3255,8 @@ const COMMAND_SPECS = [
   { name: 'material', effects: ['scene'], usage: 'blender-cli material <object> [--name M] [--color r,g,b|#hex] [--roughness 0..1] [--metallic 0..1] [--alpha 0..1] [--emission r,g,b|#hex] [--emission-strength N] [--blend f] [--save f]',
     flags: [...BLEND_FLAGS, FL('name', 'M', 'material name (created if missing)'), FL('color', 'r,g,b|#hex', 'base colour'), FL('roughness', '0..1', 'roughness'), FL('metallic', '0..1', 'metallic'), FL('alpha', '0..1', 'alpha'), FL('emission', 'r,g,b|#hex', 'emission colour'), FL('emission-strength', 'N', 'emission strength'), DIFF_FLAG],
     summary: 'Create or update a Principled BSDF material and assign it to a named object, using the 4.0+ socket names with fallbacks.' },
-  { name: 'import', effects: ['scene', 'network'], usage: 'blender-cli import <file | polyhaven:id> [--blend f] [--save f] [--type hdri|texture|model] [--res 1k|2k|4k] [--maps a,b] [--pack] [--strength N] [--rotation deg] | import --batch "assets/*.glb"',
-    flags: [...BLEND_FLAGS, FL('type', 'kind', 'Poly Haven asset kind'), FL('res', 'res', 'Poly Haven resolution'), FL('maps', 'a,b', 'download only matching texture maps'), FL('pack', null, 'pack downloaded images into the saved .blend'), FL('strength', 'N', 'HDRI: world light strength (default 1)'), FL('rotation', 'deg', 'HDRI: turn the environment about Z'), FL('batch', 'glob', 'gather many files into one scene'), FL('allow-empty', null, 'accept a file that adds no objects'), DIFF_FLAG],
+  { name: 'import', effects: ['scene', 'network'], usage: 'blender-cli import <file | polyhaven:id> [--blend f] [--save f] [--type hdri|texture|model] [--res 1k|2k|4k] [--maps a,b] [--options json|@file] [--pack] [--strength N] [--rotation deg] | import --batch "assets/*.glb"',
+    flags: [...BLEND_FLAGS, FL('options', 'json|@file', 'model importer options validated against live operator RNA'), FL('type', 'kind', 'Poly Haven asset kind'), FL('res', 'res', 'Poly Haven resolution'), FL('maps', 'a,b', 'download only matching texture maps'), FL('pack', null, 'pack downloaded images into the saved .blend'), FL('strength', 'N', 'HDRI: world light strength (default 1)'), FL('rotation', 'deg', 'HDRI: turn the environment about Z'), FL('batch', 'glob', 'gather many files into one scene'), FL('allow-empty', null, 'accept a file that adds no objects'), DIFF_FLAG],
     summary: 'Import local assets or fetch Poly Haven assets; reports the arrived objects with their parents and roots, armatures and actions, and fails when an import adds nothing. An HDRI becomes the world, with optional strength and rotation.' },
   { name: 'generate', effects: ['network', 'files', 'scene'], usage: 'blender-cli generate "<prompt>" | generate --image ref.png [--out f.glb] [--import] [--pack] [--allow-empty] [--blend f] [--save f] [--wait sec] [--backend meshy]',
     flags: [...BLEND_FLAGS, FL('out', 'path', 'GLB to write'), FL('import', null, 'import the result into the scene'), FL('pack', null, 'with --import: pack images into the saved .blend'), FL('allow-empty', null, 'with --import: accept a file that adds no objects'), FL('wait', 'sec', 'polling budget'), FL('image', 'path', 'image-to-3D reference'), FL('backend', 'name', 'generation backend (meshy)')],
