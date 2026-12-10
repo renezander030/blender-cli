@@ -1778,10 +1778,66 @@ def _meta(result, sc):
 // or `--animation` for the whole frame range as MP4 (via Blender's ffmpeg) or a
 // PNG sequence. Result JSON carries engine/resolution/samples/duration/bytes so
 // the agent can verify the render without a second round-trip.
+const SEQUENCE_RENDER_HELPER = `def _render_sequence(sc, prefix):
+    manifest = PARAMS["sequence_manifest"]
+    source = PARAMS["sequence_source"]
+    if _sha256_file(source["path"]) != source["sha256"]:
+        raise RuntimeError("sequence source changed before rendering")
+    if not result.get("resume_supported", True):
+        raise RuntimeError("sequence manifests require file-based or packed images; movie, tiled and sequence dependencies are unsupported")
+    dependencies = [{"path": p, "bytes": os.path.getsize(p), "sha256": _sha256_file(p)} for p in result["source_dependencies"]]
+    inputs = {"signature": PARAMS["sequence_signature"], "dependencies": dependencies}
+    frames = list(range(sc.frame_start, sc.frame_end + 1, sc.frame_step))
+    files = [prefix + format(f, "04d") + ".png" for f in frames]
+    protected = [source["path"]] + files + [p["path"] for p in dependencies]
+    if os.path.realpath(manifest) in [os.path.realpath(p) for p in protected]:
+        raise RuntimeError("sequence manifest must not overwrite a source, dependency or frame")
+    ledger = {"schema_version": 1, "kind": "blender-cli-sequence", "inputs": inputs, "frames": {}}
+    if os.path.exists(manifest):
+        with open(manifest, encoding="utf-8") as f: old = json.load(f)
+        if not isinstance(old, dict) or old.get("schema_version") != 1 or old.get("kind") != "blender-cli-sequence" or not isinstance(old.get("frames"), dict):
+            raise RuntimeError("unsupported sequence manifest")
+        if PARAMS.get("sequence_resume"):
+            if old.get("inputs") != inputs: raise RuntimeError("sequence inputs or settings changed; start a new manifest")
+            ledger = old
+    def publish():
+        tmp = manifest + ".tmp-" + str(os.getpid())
+        try:
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f: json.dump(ledger, f)
+            os.replace(tmp, manifest)
+        finally:
+            if os.path.exists(tmp): os.remove(tmp)
+    os.makedirs(os.path.dirname(manifest) or ".", exist_ok=True)
+    publish()
+    skipped = 0
+    sc.render.use_file_extension = False
+    for frame, path in zip(frames, files):
+        old = ledger["frames"].get(str(frame), {})
+        if PARAMS.get("sequence_resume") and old.get("path") == path and os.path.isfile(path) and os.path.getsize(path) > 0:
+            if old.get("bytes") == os.path.getsize(path) and old.get("sha256") == _sha256_file(path):
+                skipped += 1
+                continue
+        sc.frame_set(frame); sc.render.filepath = path
+        bpy.ops.render.render(write_still=True)
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0: raise RuntimeError("empty sequence frame: " + path)
+        ledger["frames"][str(frame)] = {"path": path, "bytes": os.path.getsize(path), "sha256": _sha256_file(path)}
+        publish()
+    if _sha256_file(source["path"]) != source["sha256"] or any(_sha256_file(p["path"]) != p["sha256"] for p in dependencies):
+        raise RuntimeError("sequence inputs changed during rendering; start a new manifest")
+    result["sequence"] = {"manifest": manifest, "rendered": len(frames) - skipped, "skipped": skipped}
+    return files
+`;
+
 commands.render = async (args, ctx) => {
   const { flags } = fdn.parseArgs(args, ['blend', 'out', 'frame', 'frames', 'fps', 'samples', 'res', 'engine', 'device', 'denoise', 'threads', 'batch', 'ext', 'accept', 'receipt', 'manifest', 'passes', 'seed', 'view-transform', ...COMMON_FLAGS]);
   const animation = !!flags.animation;
   const out = resolve(flags.out || join(process.cwd(), animation ? 'preview.mp4' : 'preview.png'));
+  const sequenceMode = !flags.batch && animation && flags.manifest !== undefined;
+  if (sequenceMode && /\.(mp4|mov|webm)$/i.test(out)) fail({ error: 'single-animation --manifest/--resume requires a PNG sequence target' }, ctx);
+  if (sequenceMode && (!flags.blend || flags.manifest === true || !String(flags.manifest).endsWith('.json'))) {
+    fail({ error: 'sequence manifests require --blend and --manifest <file.json>' }, ctx);
+  }
   let passes = null;
   if (flags.passes !== undefined) {
     passes = flags.passes === true ? [] : [...new Set(String(flags.passes).split(',').map(x => x.trim().toLowerCase()).filter(Boolean))];
@@ -1805,7 +1861,21 @@ commands.render = async (args, ctx) => {
     view_transform: typeof flags['view-transform'] === 'string' ? flags['view-transform'] : null,
     ...(passes ? { passes, pass_props: passes.map(x => RENDER_PASSES[x].prop) } : {}),
   };
-  if ((flags.resume || flags.manifest) && !flags.batch) fail({ error: '--manifest and --resume require --batch' }, ctx);
+  if ((flags.resume || flags.manifest) && !flags.batch && !sequenceMode) fail({ error: '--manifest and --resume require --batch or a PNG --animation with --manifest' }, ctx);
+  if (sequenceMode) {
+    try {
+      const source = fileProof(flags.blend);
+      const binary = blenderBin(flags);
+      const version = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
+      if (version.error || version.status !== 0) throw new Error('cannot identify Blender for sequence manifest');
+      const { resume, manifest, ...workFlags } = flags;
+      params.sequence_manifest = resolve(flags.manifest);
+      params.sequence_resume = !!flags.resume;
+      params.sequence_source = source;
+      params.sequence_signature = createHash('sha256').update(stableJson({ source, params: { ...params, sequence_resume: undefined, sequence_manifest: undefined },
+        flags: workFlags, binary, version: version.stdout, tool_version: PKG.version })).digest('hex');
+    } catch (e) { fail({ error: e.message }, ctx); }
+  }
   if (flags.accept === true) fail({ error: 'missing value for --accept' }, ctx);
   if (flags.accept !== undefined && !flags.batch) {
     const gate = runAcceptance(flags.accept, { blend: flags.blend, receipt: flags.receipt, flags });
@@ -1845,6 +1915,7 @@ if result["bytes"] <= 0: raise RuntimeError("render reported success but produce
 result["artifact"] = {"path": out, "kind": "image", "bytes": result["bytes"], "sha256": _sha256_file(out), "format": fmt}
 _meta(result, sc)`;
   const anim = `${SHA256_HELPER}${OUTPUT_FORMAT_HELPER}${SOURCE_DEPENDENCIES}${RENDER_SETUP}
+${SEQUENCE_RENDER_HELPER}
 import glob as _glob
 import hashlib as _hashlib
 if not any(o.type == "CAMERA" for o in sc.objects):
@@ -1875,12 +1946,15 @@ if video:
 else:
     prefix = out[:-4] + "_" if out.lower().endswith(".png") else os.path.join(out, "frame_")
     os.makedirs(os.path.dirname(prefix) or ".", exist_ok=True)
-    for f in _glob.glob(_glob.escape(prefix) + "*"): os.remove(f)
     _set_file_format(sc.render.image_settings, "PNG")
     sc.render.filepath = prefix
     _t = time.time()
-    bpy.ops.render.render(animation=True)
-    files = sorted(_glob.glob(_glob.escape(prefix) + "*"))
+    if PARAMS.get("sequence_manifest"):
+        files = _render_sequence(sc, prefix)
+    else:
+        for f in _glob.glob(_glob.escape(prefix) + "*"): os.remove(f)
+        bpy.ops.render.render(animation=True)
+        files = sorted(_glob.glob(_glob.escape(prefix) + "*"))
     if not files: raise RuntimeError("no frames produced")
     result["rendered"] = prefix + "####.png"
     result["files"] = [files[0], files[-1]]
@@ -3265,7 +3339,7 @@ const COMMAND_SPECS = [
     flags: [BLEND_FLAGS[0], FL('selected', null, 'selected objects only'), FL('no-verify', null, 'skip the readback census'), FL('strict', null, 'degraded fidelity is exit 1'), FL('max-bytes', 'N', 'fail when everything the export wrote is larger than N bytes'), FL('animations', 'on|off', 'write animation (default on)'), FL('batch', 'glob', 'one export per .blend'), FL('format', 'ext', 'batch output format'), FL('options', 'json|@file', 'format-specific options validated against live operator RNA'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],
     summary: 'Write the scene out, hash it, read it back and report format-aware fidelity across geometry, material slots, UVs, colour-channel variance, shape keys and animation.' },
   { name: 'render', effects: ['files', 'process'], usage: 'blender-cli render [--blend f] --out p.png [--frame N] [--res WxH] [--engine E] [--device auto|cpu|cuda|optix|metal|hip|oneapi] [--threads N] [--samples N] [--denoise on|off] [--seed N] [--view-transform T] [--passes z,normal,...] [--detach] | render --animation --out clip.mp4 [--frames 1..48] [--fps 24] | render --batch "shots/*.blend" --out dir/',
-    flags: [BLEND_FLAGS[0], FL('out', 'path', 'image, video or sequence target'), FL('animation', null, 'render the frame range'), FL('frames', 'a..b', 'frame range'), FL('frame', 'N', 'still frame'), FL('res', 'WxH', 'output resolution'), FL('fps', 'N', 'animation frame rate'), FL('engine', 'name', 'cycles | eevee | workbench'), FL('device', 'name', 'auto picks the best GPU backend, else cpu'), FL('threads', 'N', 'fixed CPU thread count'), FL('samples', 'N', 'render samples'), FL('denoise', 'on|off', 'Cycles denoising'), FL('seed', 'N', 'Cycles noise seed; the same seed, samples and device give the same image'), FL('view-transform', 'name', 'colour view transform for this render (Standard, AgX, Filmic, ...); results report color_management'), FL('passes', 'a,b', 'still to a multilayer .exr with these passes, read back from the file: z mist normal position uv vector object_index material_index ao emission environment diffuse_color glossy_color'), FL('accept', 'spec', 'block unless the acceptance spec passes'), FL('receipt', 'path', 'acceptance receipt path'), FL('detach', null, 'background job; poll with job status'), FL('batch', 'glob', 'one render per .blend'), FL('ext', 'ext', 'batch output extension'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],
+    flags: [BLEND_FLAGS[0], FL('out', 'path', 'image, video or sequence target'), FL('animation', null, 'render the frame range'), FL('frames', 'a..b', 'frame range'), FL('frame', 'N', 'still frame'), FL('res', 'WxH', 'output resolution'), FL('fps', 'N', 'animation frame rate'), FL('engine', 'name', 'cycles | eevee | workbench'), FL('device', 'name', 'auto picks the best GPU backend, else cpu'), FL('threads', 'N', 'fixed CPU thread count'), FL('samples', 'N', 'render samples'), FL('denoise', 'on|off', 'Cycles denoising'), FL('seed', 'N', 'Cycles noise seed; the same seed, samples and device give the same image'), FL('view-transform', 'name', 'colour view transform for this render (Standard, AgX, Filmic, ...); results report color_management'), FL('passes', 'a,b', 'still to a multilayer .exr with these passes, read back from the file: z mist normal position uv vector object_index material_index ao emission environment diffuse_color glossy_color'), FL('accept', 'spec', 'block unless the acceptance spec passes'), FL('receipt', 'path', 'acceptance receipt path'), FL('detach', null, 'background job; poll with job status'), FL('batch', 'glob', 'one render per .blend'), FL('ext', 'ext', 'batch output extension'), FL('manifest', 'path', 'batch progress or per-frame PNG animation proofs; single animations require --blend'), FL('resume', null, 'skip matching batch items or verified PNG frames')],
     summary: 'Render a still, video or sequence with non-empty artifact proof, SHA-256, actual format/codec metadata, and an optional fail-closed acceptance gate.' },
   { name: 'job', effects: ['process'], usage: 'blender-cli job list | status <id> | wait <id> [--timeout sec] [--poll sec] [--stall-after sec] | cancel <id>',
     flags: [FL('timeout', 'sec', 'wait: give up (job keeps running)'), FL('poll', 'sec', 'wait: poll interval'), FL('stall-after', 'sec', 'wait: give up when Blender has written no output for this long')],

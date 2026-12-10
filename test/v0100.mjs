@@ -71,6 +71,30 @@ try {
     bad(['import', obj, '--options', '{"filepath":"other.obj"}'], /controlled by the CLI/);
     bad(['import', obj, '--options', '[]'], /JSON object/);
   });
+  check(3, 'sequence resume verifies frame hashes and rejects changed settings', () => {
+    const out = join(WORK, 'frames'), ledger = join(WORK, 'sequence.json');
+    const args = ['render', '--blend', scene(), '--animation', '--frames', '1..3', '--out', out,
+      '--manifest', ledger, '--engine', 'cycles', '--samples', '1', '--denoise', 'off', '--threads', '4', '--res', '16x16', '--seed', '17'];
+    const initial = good(args).result;
+    assert.equal(initial.sequence.rendered, 3);
+    const manifest = JSON.parse(readFileSync(ledger, 'utf8'));
+    const members = Object.values(manifest.frames);
+    assert.equal(members.length, 3);
+    const first = members[0], second = members[1];
+    const firstTime = statSync(first.path).mtimeMs, firstHash = hash(first.path);
+    const unrelated = join(out, 'notes.txt'); writeFileSync(unrelated, 'keep');
+    writeFileSync(second.path, 'corrupt');
+    const resumed = good([...args, '--resume']).result;
+    assert.equal(resumed.sequence.skipped, 2);
+    assert.equal(resumed.sequence.rendered, 1);
+    assert.equal(statSync(first.path).mtimeMs, firstTime);
+    assert.equal(hash(first.path), firstHash);
+    assert.notEqual(readFileSync(second.path, 'utf8'), 'corrupt');
+    assert.equal(readFileSync(unrelated, 'utf8'), 'keep');
+    const changed = [...args]; changed[changed.indexOf('--seed') + 1] = '18';
+    bad([...changed, '--resume'], /inputs.*changed|settings.*changed/);
+    bad(['render', '--blend', scene(), '--animation', '--out', join(WORK, 'movie.mp4'), '--manifest', ledger, '--resume'], /PNG sequence/);
+  });
 } finally { rmSync(WORK, { recursive: true, force: true }); }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
