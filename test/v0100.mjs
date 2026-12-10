@@ -18,7 +18,7 @@ const SOURCE = join(WORK, 'source.blend');
 let passed = 0, failed = 0;
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 function cli(args) {
-  const r = spawnSync(process.execPath, [CLI, ...args, ...(BLENDER ? ['--blender', BLENDER] : [])], {
+  const r = spawnSync(process.execPath, [CLI, ...args, ...(BLENDER && !args.includes('--blender') ? ['--blender', BLENDER] : [])], {
     cwd: WORK, encoding: 'utf8', timeout: 180000, maxBuffer: 32 * 1024 * 1024,
     env: { ...process.env, BLENDER_CLI_JOBS_DIR: join(WORK, 'jobs') },
   });
@@ -170,6 +170,20 @@ img.filepath_raw=${JSON.stringify(actual)}; img.save()`]);
     const script = join(WORK, 'code.jsonl'); writeFileSync(script, 'result["x"] = 1');
     bad(['run', script, '--journal', script], /overwrite|source/);
     assert.equal(readFileSync(script, 'utf8'), 'result["x"] = 1');
+  });
+  check(9, 'reviewed scene hashes refuse changed inputs before Blender starts', () => {
+    const code = 'result["approved"] = True';
+    const checked = good(['exec', code, '--check', '--blend', scene()]).result;
+    assert.equal(checked.blend_sha256, hash(SOURCE));
+    assert.equal(good(['exec', code, '--blend', SOURCE, '--expect-sha256', checked.code_sha256,
+      '--expect-blend-sha256', checked.blend_sha256]).result.approved, true);
+    good(['add', 'empty', '--name', 'Changed', '--blend', SOURCE, '--save', SOURCE]);
+    const out = join(WORK, 'refused.blend');
+    bad(['exec', code, '--blend', SOURCE, '--save', out, '--expect-blend-sha256', checked.blend_sha256,
+      '--blender', join(WORK, 'missing-blender')], /scene.*approved SHA-256/);
+    assert.equal(existsSync(out), false);
+    bad(['exec', code, '--expect-blend-sha256', checked.blend_sha256], /requires --blend/);
+    bad(['exec', code, '--blend', SOURCE, '--expect-blend-sha256', 'bad'], /64 hex/);
   });
 } finally { rmSync(WORK, { recursive: true, force: true }); }
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -2,6 +2,7 @@
 ## 0.10.0 (unreleased)
 
 ### Added
+- `exec/run --check --blend` report the source scene SHA-256. `--expect-blend-sha256` refuses a changed scene before launching Blender; it is a pre-launch check rather than a lock against concurrent editors.
 - Synchronous `exec` and `run` accept `--journal <file.jsonl>` to append command, code hash, source and saved-file proofs and the outcome. Code contents, output values, errors and environment are omitted.
 - `keyframe --easing` sets auto, ease-in, ease-out or ease-in-out on live RNA-supported easing curves. Without `--interp`, it selects sine interpolation; incompatible linear, constant and Bezier combinations fail clearly.
 - `api operator <module.name>` inspects live parameter types, defaults, ranges and static enum items without invoking the operator.

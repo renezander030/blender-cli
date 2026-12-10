@@ -1425,7 +1425,7 @@ result["addons_enabled"] = sorted(a.module for a in bpy.context.preferences.addo
 // (ok:false + exit 1 when the code does not compile — same contract as everywhere).
 // --safe refuses to run code that trips the AST gate (BLENDER_CLI_SAFE=1 makes
 // it the default; --unsafe overrides). --timeout <sec> kills a hung Blender.
-const EXEC_FLAGS = ['blend', 'save', 'expect-sha256', 'journal', ...COMMON_FLAGS];
+const EXEC_FLAGS = ['blend', 'save', 'expect-sha256', 'expect-blend-sha256', 'journal', ...COMMON_FLAGS];
 async function execBody(body, args, ctx, scriptPath = null) {
   const { flags } = fdn.parseArgs(args, EXEC_FLAGS);
   let journal = null, journalSource = null;
@@ -1458,6 +1458,17 @@ async function execBody(body, args, ctx, scriptPath = null) {
       fail({ error: 'code does not match the approved SHA-256; nothing was run', expected_sha256: expected, code_sha256: codeSha256 }, ctx);
     }
   }
+  let inputScene = null;
+  if (flags['expect-blend-sha256'] !== undefined || flags.check && flags.blend) {
+    if (!flags.blend) fail({ error: '--expect-blend-sha256 requires --blend' }, ctx);
+    const expected = flags['expect-blend-sha256'] === undefined ? null : String(flags['expect-blend-sha256']).trim().toLowerCase();
+    if (expected !== null && (flags['expect-blend-sha256'] === true || !/^[a-f0-9]{64}$/.test(expected))) fail({ error: 'invalid --expect-blend-sha256 (64 hex characters)' }, ctx);
+    try { inputScene = fileProof(flags.blend); }
+    catch (e) { fail({ error: `scene input could not be hashed: ${e.message}` }, ctx); }
+    if (expected !== null && inputScene.sha256 !== expected) {
+      fail({ error: 'scene does not match the approved SHA-256; nothing was run', expected_blend_sha256: expected, blend_sha256: inputScene.sha256 }, ctx);
+    }
+  }
   if (flags.check) {
     const checker = `import re
 code = PARAMS["__code__"]
@@ -1488,7 +1499,10 @@ result["checked_only"] = True`;
     const r = runBlender(checker, { params: { __code__: body }, flags });
     if (r.ok && r.result && r.result.compiles === false) { r.ok = false; r.error = 'agent code does not compile'; }
     // Version-aware API drift: only the rows that apply to THIS build are reported.
-    if (r.result) { r.result.api_drift = driftFor(body, r.result.bpy_version || null); r.result.code_sha256 = codeSha256; }
+    if (r.result) {
+      r.result.api_drift = driftFor(body, r.result.bpy_version || null); r.result.code_sha256 = codeSha256;
+      if (inputScene) { r.result.blend_sha256 = inputScene.sha256; r.result.blend_artifact = inputScene; }
+    }
     if (r.ok && safeMode) {
       const g = runBlender(SAFE_EXEC_BODY, { params: { __code__: body, __validate_only__: true, __allowed_modules__: SAFE_ALLOWED_MODULES }, flags });
       if (g.ok) r.result.safe_gate = g.result?.safe_gate || 'pass';
@@ -1506,6 +1520,7 @@ result["checked_only"] = True`;
     return;
   }
   const r = runBlender(runBody, run);
+  if (inputScene) r.input_scene = inputScene;
   // A failure on a known API move gets the matching hint appended, so the agent
   // learns the replacement from the error instead of from a second search.
   if (!r.ok && Array.isArray(r.bpy_version)) {
@@ -3430,10 +3445,10 @@ const COMMAND_SPECS = [
     summary: 'Locate Blender, verify headless bpy, report version support, import/export formats, engines, GPU devices, enabled add-ons and API generation. Run first.' },
   { name: 'new', effects: ['files'], usage: 'blender-cli new <name> [--save f.blend]', flags: [FL('save', 'path', 'where to write (default ./<name>.blend)')],
     summary: 'Scaffold a clean project (camera + key light + 1080p) and save it.' },
-  { name: 'exec', effects: ['code', 'scene'], usage: 'blender-cli exec "<bpy>" [--blend f] [--save f] [--check] [--safe] [--unsafe] [--expect-sha256 hex] [--journal file.jsonl] [--diff] [--detach]',
-    flags: [...BLEND_FLAGS, FL('check', null, 'compile + flag risky calls + version-specific API drift + code_sha256, execute nothing'), FL('safe', null, 'refuse code that trips the AST gate; imports resolve against an allowlist'), FL('unsafe', null, 'override BLENDER_CLI_SAFE=1'), FL('expect-sha256', 'hex', 'run only if the code hashes to this value (from --check)'), FL('journal', 'path.jsonl', 'append code/input/output hashes and outcome for synchronous execution; no code or logs'), DIFF_FLAG, FL('detach', null, 'run as a background job; poll with job status')],
+  { name: 'exec', effects: ['code', 'scene'], usage: 'blender-cli exec "<bpy>" [--blend f] [--save f] [--check] [--safe] [--unsafe] [--expect-sha256 hex] [--expect-blend-sha256 hex] [--journal file.jsonl] [--diff] [--detach]',
+    flags: [...BLEND_FLAGS, FL('check', null, 'compile + flag risky calls + version-specific API drift + code_sha256, execute nothing'), FL('safe', null, 'refuse code that trips the AST gate; imports resolve against an allowlist'), FL('unsafe', null, 'override BLENDER_CLI_SAFE=1'), FL('expect-sha256', 'hex', 'run only if the code hashes to this value (from --check)'), FL('expect-blend-sha256', 'hex', 'check the input scene hash before launch; requires --blend'), FL('journal', 'path.jsonl', 'append code/input/output hashes and outcome for synchronous execution; no code or logs'), DIFF_FLAG, FL('detach', null, 'run as a background job; poll with job status')],
     summary: 'Run agent-authored bpy; keys set on result come back as JSON. A failure on a known API move carries api_drift hints; --expect-sha256 binds a run to reviewed code.' },
-  { name: 'run', effects: ['code', 'scene'], usage: 'blender-cli run <script.py> [--blend f] [--save f] [--check] [--safe] [--unsafe] [--expect-sha256 hex] [--journal file.jsonl] [--diff] [--detach]', flags: [...BLEND_FLAGS, FL('check', null, 'as exec'), FL('safe', null, 'as exec'), FL('unsafe', null, 'as exec'), FL('expect-sha256', 'hex', 'as exec'), FL('journal', 'path.jsonl', 'as exec'), DIFF_FLAG, FL('detach', null, 'as exec')],
+  { name: 'run', effects: ['code', 'scene'], usage: 'blender-cli run <script.py> [--blend f] [--save f] [--check] [--safe] [--unsafe] [--expect-sha256 hex] [--expect-blend-sha256 hex] [--journal file.jsonl] [--diff] [--detach]', flags: [...BLEND_FLAGS, FL('check', null, 'as exec'), FL('safe', null, 'as exec'), FL('unsafe', null, 'as exec'), FL('expect-sha256', 'hex', 'as exec'), FL('expect-blend-sha256', 'hex', 'as exec'), FL('journal', 'path.jsonl', 'as exec'), DIFF_FLAG, FL('detach', null, 'as exec')],
     summary: 'Same as exec, from a .py file.' },
   { name: 'scene', effects: ['read'], usage: 'blender-cli scene [--blend f]', flags: [BLEND_FLAGS[0]],
     summary: 'Dump objects (transforms, F-curve and keyframe counts), frame range, engine, resolution, materials, cameras and lights as JSON.' },
@@ -3611,7 +3626,7 @@ Usage: blender-cli <command> [args] [--blender <path>] [--timeout <sec>] [--addo
   doctor                       find Blender, verify headless bpy, report version support,
                                formats, engines, GPU devices, enabled add-ons, API generation   <-- run this first
   new <name> [--save f.blend]  scaffold a clean project (camera + key light + 1080p)
-  exec "<bpy>"  [--blend f] [--save f] [--check] [--safe] [--expect-sha256 hex] [--journal file.jsonl] [--diff] [--detach]
+  exec "<bpy>"  [--blend f] [--save f] [--check] [--safe] [--expect-sha256 hex] [--expect-blend-sha256 hex] [--journal file.jsonl] [--diff] [--detach]
                                run agent-authored bpy; result[...] keys -> JSON back
   run <script.py> [...]        same, from a .py file
   diff <before.blend> <after.blend> [--frame N] [--tolerance N] [--fail-on-change]
