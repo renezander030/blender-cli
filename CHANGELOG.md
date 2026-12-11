@@ -1,4 +1,19 @@
 # Changelog
+## 0.10.0 (unreleased)
+
+### Added
+- `exec/run --check --blend` report the source scene SHA-256. `--expect-blend-sha256` refuses a changed scene before launching Blender; it is a pre-launch check rather than a lock against concurrent editors.
+- Synchronous `exec` and `run` accept `--journal <file.jsonl>` to append command, code hash, source and saved-file proofs and the outcome. Code contents, output values, errors and environment are omitted.
+- `keyframe --easing` sets auto, ease-in, ease-out or ease-in-out on live RNA-supported easing curves. Without `--interp`, it selects sine interpolation; incompatible linear, constant and Bezier combinations fail clearly.
+- `api operator <module.name>` inspects live parameter types, defaults, ranges and static enum items without invoking the operator.
+- `scene` and `verify` report scene unit settings. `verify --min-size-m` and `--max-size-m` enforce explicit physical limits on each mesh's largest world dimension.
+- `compare-image` compares equal-size images with decoded RGBA RMSE, MAE, maximum error and changed-pixel counts; `--max-rmse` sets the passing threshold.
+- Single PNG animations accept `--manifest` and `--resume`, record every completed frame and skip it only when input, dependency, settings and frame hashes match. Corrupted frames are rendered again.
+- Model imports accept `--options` as JSON or `@file`, validate values against the running importer and protect CLI-owned output paths. Single and batch results report the options.
+
+### Fixed
+- Safe mode refuses external image-editor and animation-player access, including computed attribute lookups.
+
 ## 0.9.0 (unreleased)
 
 The 129-check suite passes on Blender 4.3.2 and 5.2.0.

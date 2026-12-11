@@ -92,6 +92,11 @@ def _anim_summary(o):
         "frames": ([frames[0], frames[-1]] if frames else None)}
 `;
 
+const UNITS_HELPER = `def _unit_settings(sc):
+    u = sc.unit_settings
+    return {"system": u.system, "scale_length": u.scale_length, "length_unit": u.length_unit}
+`;
+
 // Known bpy API moves, keyed to the Blender version they landed in. exec --check
 // reports the rows that apply to the build in use, and a failed exec appends the
 // matching hints. The 5.x rows were verified against a real 5.1.1 build; the
@@ -817,17 +822,48 @@ async function polyhavenDownload(assetId, { type, res, maps = null }) {
 // `generate --import`. Reads PARAMS["file"].
 // Shared by single and batch import: run the importer for the extension, refuse
 // an operator that did not finish, and describe what arrived with its hierarchy.
-const IMPORT_HELPERS = `def _import_file(p):
+const OPERATOR_OPTIONS_HELPER = `def _operator_options(op, options, reserved, kind):
+    props = op.get_rna_type().properties
+    validated = {}
+    for key, value in options.items():
+        if key in reserved: raise RuntimeError(kind + " option is controlled by the CLI: " + key)
+        if key not in props or key == "rna_type": raise RuntimeError("unknown " + kind + " option for this Blender/format: " + key)
+        prop = props[key]
+        def scalar(v):
+            if prop.type == "BOOLEAN": return isinstance(v, bool)
+            if prop.type == "INT": return type(v) is int and prop.hard_min <= v <= prop.hard_max
+            if prop.type == "FLOAT": return type(v) in (int, float) and math.isfinite(v) and prop.hard_min <= v <= prop.hard_max
+            if prop.type == "STRING": return isinstance(v, str)
+            if prop.type == "ENUM": return isinstance(v, str) and v in prop.enum_items.keys()
+            return False
+        if prop.type == "ENUM" and prop.is_enum_flag:
+            valid = isinstance(value, list) and all(scalar(v) for v in value)
+            value = set(value) if valid else value
+        elif prop.is_array:
+            valid = isinstance(value, list) and len(value) == prop.array_length and all(scalar(v) for v in value)
+        else: valid = scalar(value)
+        if not valid: raise RuntimeError("invalid type, range or enum value for " + kind + " option: " + key)
+        validated[key] = value
+    return validated
+`;
+
+const IMPORT_HELPERS = `${OPERATOR_OPTIONS_HELPER}def _import(op, path):
+    options = PARAMS.get("options") or {}
+    validated = _operator_options(op, options, {"filepath", "directory", "files", "filter_glob"}, "import")
+    state = op(**{"filepath": path, **validated})
+    result["import_options"] = options
+    return state
+def _import_file(p):
     ext = p.lower().rsplit(".", 1)[-1]
     wm = dir(bpy.ops.wm)
-    if ext in ("glb", "gltf"): state = bpy.ops.import_scene.gltf(filepath=p)
-    elif ext == "obj": state = (bpy.ops.wm.obj_import(filepath=p) if "obj_import" in wm else bpy.ops.import_scene.obj(filepath=p))
-    elif ext == "fbx": state = bpy.ops.import_scene.fbx(filepath=p)
-    elif ext == "stl": state = (bpy.ops.wm.stl_import(filepath=p) if "stl_import" in wm else bpy.ops.import_mesh.stl(filepath=p))
-    elif ext == "ply": state = (bpy.ops.wm.ply_import(filepath=p) if "ply_import" in wm else bpy.ops.import_mesh.ply(filepath=p))
-    elif ext in ("usd", "usda", "usdc", "usdz"): state = bpy.ops.wm.usd_import(filepath=p)
-    elif ext == "abc": state = bpy.ops.wm.alembic_import(filepath=p)
-    elif ext == "dae": state = bpy.ops.wm.collada_import(filepath=p)
+    if ext in ("glb", "gltf"): state = _import(bpy.ops.import_scene.gltf, p)
+    elif ext == "obj": state = (_import(bpy.ops.wm.obj_import, p) if "obj_import" in wm else _import(bpy.ops.import_scene.obj, p))
+    elif ext == "fbx": state = _import(bpy.ops.import_scene.fbx, p)
+    elif ext == "stl": state = (_import(bpy.ops.wm.stl_import, p) if "stl_import" in wm else _import(bpy.ops.import_mesh.stl, p))
+    elif ext == "ply": state = (_import(bpy.ops.wm.ply_import, p) if "ply_import" in wm else _import(bpy.ops.import_mesh.ply, p))
+    elif ext in ("usd", "usda", "usdc", "usdz"): state = _import(bpy.ops.wm.usd_import, p)
+    elif ext == "abc": state = _import(bpy.ops.wm.alembic_import, p)
+    elif ext == "dae": state = _import(bpy.ops.wm.collada_import, p)
     else: raise RuntimeError("unsupported format: ." + ext + " (glb gltf obj fbx stl ply usd usda usdc usdz abc dae)")
     if "FINISHED" not in state: raise RuntimeError("importer did not finish (%s): %s" % (", ".join(sorted(state)), p))
     return ext
@@ -972,7 +1008,7 @@ BANNED_ATTRS = {"system", "popen", "spawnl", "spawnv", "spawnve", "fork", "execl
     "addon_install", "addon_enable", "addon_remove", "package_install", "package_install_files", "url_open",
     "driver_namespace", "save_as_mainfile", "save_mainfile", "distutils", "f2py", "ctypeslib", "exec_command", "codecs",
     "f_globals", "f_locals", "f_back", "gi_frame", "cr_frame", "tb_frame", "attrgetter", "methodcaller", "reload",
-    "app_template_install", "keyconfig_import",
+    "app_template_install", "keyconfig_import", "external_edit", "image_editor", "animation_player", "play_rendered_anim",
     # module objects that allowed modules re-export (contextlib.os, typing.sys, ...)
     "os", "sys", "subprocess", "shutil", "importlib", "builtins", "ctypes", "socket", "pathlib", "io", "posix", "nt",
     "signal", "multiprocessing", "threading", "runpy", "pickle", "marshal", "gc", "inspect", "tempfile", "platform",
@@ -1389,9 +1425,25 @@ result["addons_enabled"] = sorted(a.module for a in bpy.context.preferences.addo
 // (ok:false + exit 1 when the code does not compile — same contract as everywhere).
 // --safe refuses to run code that trips the AST gate (BLENDER_CLI_SAFE=1 makes
 // it the default; --unsafe overrides). --timeout <sec> kills a hung Blender.
-const EXEC_FLAGS = ['blend', 'save', 'expect-sha256', ...COMMON_FLAGS];
-async function execBody(body, args, ctx) {
+const EXEC_FLAGS = ['blend', 'save', 'expect-sha256', 'expect-blend-sha256', 'journal', ...COMMON_FLAGS];
+async function execBody(body, args, ctx, scriptPath = null) {
   const { flags } = fdn.parseArgs(args, EXEC_FLAGS);
+  let journal = null, journalSource = null;
+  if (flags.journal !== undefined) {
+    if (flags.journal === true || !String(flags.journal).endsWith('.jsonl')) fail({ error: '--journal requires a .jsonl path' }, ctx);
+    if (flags.detach || flags.check) fail({ error: '--journal records synchronous executions; --detach and --check are unsupported' }, ctx);
+    journal = resolve(flags.journal);
+    try {
+      for (const path of [flags.blend, flags.save, scriptPath].filter(Boolean)) {
+        const same = resolve(path) === journal || existsSync(path) && existsSync(journal) &&
+          statSync(path).dev === statSync(journal).dev && statSync(path).ino === statSync(journal).ino;
+        if (same) throw new Error('journal must not overwrite a source script, scene or save destination');
+      }
+      if (flags.blend) journalSource = fileProof(flags.blend);
+      mkdirSync(dirname(journal), { recursive: true });
+      const fd = openSync(journal, 'a', 0o600); closeSync(fd);
+    } catch (e) { fail({ error: e.message }, ctx); }
+  }
   const safeMode = flags.unsafe ? false
     : flags.safe ? true
     : envOn('BLENDER_CLI_SAFE');
@@ -1404,6 +1456,17 @@ async function execBody(body, args, ctx) {
     }
     if (expected !== codeSha256) {
       fail({ error: 'code does not match the approved SHA-256; nothing was run', expected_sha256: expected, code_sha256: codeSha256 }, ctx);
+    }
+  }
+  let inputScene = null;
+  if (flags['expect-blend-sha256'] !== undefined || flags.check && flags.blend) {
+    if (!flags.blend) fail({ error: '--expect-blend-sha256 requires --blend' }, ctx);
+    const expected = flags['expect-blend-sha256'] === undefined ? null : String(flags['expect-blend-sha256']).trim().toLowerCase();
+    if (expected !== null && (flags['expect-blend-sha256'] === true || !/^[a-f0-9]{64}$/.test(expected))) fail({ error: 'invalid --expect-blend-sha256 (64 hex characters)' }, ctx);
+    try { inputScene = fileProof(flags.blend); }
+    catch (e) { fail({ error: `scene input could not be hashed: ${e.message}` }, ctx); }
+    if (expected !== null && inputScene.sha256 !== expected) {
+      fail({ error: 'scene does not match the approved SHA-256; nothing was run', expected_blend_sha256: expected, blend_sha256: inputScene.sha256 }, ctx);
     }
   }
   if (flags.check) {
@@ -1436,7 +1499,10 @@ result["checked_only"] = True`;
     const r = runBlender(checker, { params: { __code__: body }, flags });
     if (r.ok && r.result && r.result.compiles === false) { r.ok = false; r.error = 'agent code does not compile'; }
     // Version-aware API drift: only the rows that apply to THIS build are reported.
-    if (r.result) { r.result.api_drift = driftFor(body, r.result.bpy_version || null); r.result.code_sha256 = codeSha256; }
+    if (r.result) {
+      r.result.api_drift = driftFor(body, r.result.bpy_version || null); r.result.code_sha256 = codeSha256;
+      if (inputScene) { r.result.blend_sha256 = inputScene.sha256; r.result.blend_artifact = inputScene; }
+    }
     if (r.ok && safeMode) {
       const g = runBlender(SAFE_EXEC_BODY, { params: { __code__: body, __validate_only__: true, __allowed_modules__: SAFE_ALLOWED_MODULES }, flags });
       if (g.ok) r.result.safe_gate = g.result?.safe_gate || 'pass';
@@ -1454,11 +1520,22 @@ result["checked_only"] = True`;
     return;
   }
   const r = runBlender(runBody, run);
+  if (inputScene) r.input_scene = inputScene;
   // A failure on a known API move gets the matching hint appended, so the agent
   // learns the replacement from the error instead of from a second search.
   if (!r.ok && Array.isArray(r.bpy_version)) {
     const drift = driftFor(body, r.bpy_version);
     if (drift.length) r.api_drift = drift;
+  }
+  if (journal) {
+    const record = { schema_version: 1, tool: PKG.name, tool_version: PKG.version, kind: 'scene-exec',
+      at: new Date().toISOString(), command: scriptPath ? 'run' : 'exec', code_sha256: codeSha256,
+      source: journalSource, saved: null, ok: r.ok === true };
+    try {
+      if (r.ok && flags.save) record.saved = fileProof(flags.save);
+      writeFileSync(journal, JSON.stringify(record) + '\n', { flag: 'a', mode: 0o600 }); r.journal = journal;
+    }
+    catch (e) { r.ok = false; r.error = `journal write failed after execution: ${e.message}`; }
   }
   reply(r, ctx);
 }
@@ -1471,14 +1548,15 @@ commands.run = async (args, ctx) => {
   const { positional } = fdn.parseArgs(args, EXEC_FLAGS);
   const file = positional[0];
   if (!file || !existsSync(file)) fail({ error: `script not found: ${file || '(none given)'}`, usage: usageOf('run') }, ctx);
-  await execBody(readFileSync(file, 'utf8'), args, ctx);
+  await execBody(readFileSync(file, 'utf8'), args, ctx, file);
 };
 
 // `blender-cli scene [--blend f.blend]` — dump scene state as JSON (the feedback loop).
 commands.scene = async (args, ctx) => {
   const { flags } = fdn.parseArgs(args, ['blend', ...COMMON_FLAGS]);
-  const body = `${FCURVES_HELPER}sc = bpy.context.scene
+  const body = `${FCURVES_HELPER}${UNITS_HELPER}sc = bpy.context.scene
 result["scene"] = sc.name
+result["units"] = _unit_settings(sc)
 result["engine"] = sc.render.engine
 result["resolution"] = [sc.render.resolution_x, sc.render.resolution_y]
 result["frame_range"] = [sc.frame_start, sc.frame_end, sc.frame_current]
@@ -1495,6 +1573,68 @@ result["cameras"] = [o.name for o in sc.objects if o.type == "CAMERA"]
 result["lights"] = [o.name for o in sc.objects if o.type == "LIGHT"]`;
   const r = runBlender(body, { blend: flags.blend, flags });
   reply(r, ctx);
+};
+
+commands['compare-image'] = async (args, ctx) => {
+  const { flags, positional } = fdn.parseArgs(args, ['max-rmse', ...COMMON_FLAGS]);
+  if (positional.length !== 2) fail({ error: 'provide actual and reference images', usage: 'blender-cli compare-image <actual> <reference> [--max-rmse N]' }, ctx);
+  const limit = flags['max-rmse'] === undefined ? 0 : Number(flags['max-rmse']);
+  if (flags['max-rmse'] === true || !Number.isFinite(limit) || limit < 0) fail({ error: '--max-rmse must be a finite non-negative number' }, ctx);
+  const paths = positional.map(p => resolve(p));
+  for (const path of paths) if (!existsSync(path)) fail({ error: `image not found: ${path}` }, ctx);
+  const body = `images = [bpy.data.images.load(p, check_existing=False) for p in PARAMS["paths"]]
+if tuple(images[0].size) != tuple(images[1].size): raise RuntimeError("image dimensions do not match")
+w, h = images[0].size
+if w <= 0 or h <= 0: raise RuntimeError("image has no pixels")
+pixels = [list(img.pixels[:]) for img in images]
+if any(len(p) != w * h * 4 for p in pixels): raise RuntimeError("image does not expose RGBA pixels")
+if any(not math.isfinite(v) for p in pixels for v in p): raise RuntimeError("image contains non-finite pixel values")
+delta = [a - b for a, b in zip(*pixels)]
+rmse = math.sqrt(sum(d*d for d in delta) / len(delta))
+result["comparison"] = {"actual": PARAMS["paths"][0], "reference": PARAMS["paths"][1], "width": w, "height": h,
+    "pixels": w*h, "channels": "RGBA", "values": "Blender-decoded floating-point pixels",
+    "color_spaces": [img.colorspace_settings.name for img in images],
+    "rmse": rmse, "mae": sum(abs(d) for d in delta) / len(delta), "max_error": max(abs(d) for d in delta),
+    "differing_pixels": sum(any(delta[i:i+4]) for i in range(0, len(delta), 4)),
+    "max_rmse": PARAMS["limit"], "passed": rmse <= PARAMS["limit"]}`;
+  const r = runBlender(body, { params: { paths, limit }, flags });
+  if (r.ok && !r.result.comparison.passed) { r.ok = false; r.error = `image RMSE ${r.result.comparison.rmse} exceeds ${limit}`; }
+  reply(r, ctx);
+};
+
+commands.api = async (args, ctx) => {
+  const { flags, positional } = fdn.parseArgs(args, ['limit', ...COMMON_FLAGS]);
+  const [mode, name] = positional;
+  if (mode !== 'operator' || positional.length !== 2 || !/^[a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*$/.test(name || '')) {
+    fail({ error: 'provide an operator identifier such as wm.obj_import', usage: 'blender-cli api operator <module.name> [--limit N]' }, ctx);
+  }
+  const limit = flags.limit === undefined ? 100 : Number(flags.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) fail({ error: '--limit must be an integer from 1 to 500' }, ctx);
+  const body = `module, name = PARAMS["operator"].split(".")
+op = getattr(getattr(bpy.ops, module), name)
+rna = op.get_rna_type()
+properties = []
+for p in rna.properties:
+    if p.identifier == "rna_type": continue
+    row = {"identifier": p.identifier, "name": p.name, "description": p.description, "type": p.type}
+    if p.type in ("BOOLEAN", "INT", "FLOAT", "STRING", "ENUM"):
+        value = list(p.default_array) if getattr(p, "is_array", False) else getattr(p, "default", None)
+        if isinstance(value, set): value = sorted(value)
+        row["default"] = value
+    if p.type in ("INT", "FLOAT"):
+        row["min"] = p.hard_min; row["max"] = p.hard_max
+    if p.type == "ENUM":
+        row["enum"] = [{"identifier": x.identifier, "name": x.name, "description": x.description} for x in p.enum_items]
+        row["enum_flag"] = p.is_enum_flag
+    row["array_length"] = getattr(p, "array_length", 0)
+    properties.append(row)
+result["operator"] = PARAMS["operator"]
+result["description"] = rna.description
+result["bpy_version"] = list(bpy.app.version)
+result["properties"] = properties[:PARAMS["limit"]]
+result["matched"] = len(properties); result["returned"] = len(result["properties"])
+result["invoked"] = False`;
+  reply(runBlender(body, { params: { operator: name, limit }, flags }), ctx);
 };
 
 // `nodes find|inspect` — discover the node vocabulary exposed by this exact
@@ -1747,10 +1887,66 @@ def _meta(result, sc):
 // or `--animation` for the whole frame range as MP4 (via Blender's ffmpeg) or a
 // PNG sequence. Result JSON carries engine/resolution/samples/duration/bytes so
 // the agent can verify the render without a second round-trip.
+const SEQUENCE_RENDER_HELPER = `def _render_sequence(sc, prefix):
+    manifest = PARAMS["sequence_manifest"]
+    source = PARAMS["sequence_source"]
+    if _sha256_file(source["path"]) != source["sha256"]:
+        raise RuntimeError("sequence source changed before rendering")
+    if not result.get("resume_supported", True):
+        raise RuntimeError("sequence manifests require file-based or packed images; movie, tiled and sequence dependencies are unsupported")
+    dependencies = [{"path": p, "bytes": os.path.getsize(p), "sha256": _sha256_file(p)} for p in result["source_dependencies"]]
+    inputs = {"signature": PARAMS["sequence_signature"], "dependencies": dependencies}
+    frames = list(range(sc.frame_start, sc.frame_end + 1, sc.frame_step))
+    files = [prefix + format(f, "04d") + ".png" for f in frames]
+    protected = [source["path"]] + files + [p["path"] for p in dependencies]
+    if os.path.realpath(manifest) in [os.path.realpath(p) for p in protected]:
+        raise RuntimeError("sequence manifest must not overwrite a source, dependency or frame")
+    ledger = {"schema_version": 1, "kind": "blender-cli-sequence", "inputs": inputs, "frames": {}}
+    if os.path.exists(manifest):
+        with open(manifest, encoding="utf-8") as f: old = json.load(f)
+        if not isinstance(old, dict) or old.get("schema_version") != 1 or old.get("kind") != "blender-cli-sequence" or not isinstance(old.get("frames"), dict):
+            raise RuntimeError("unsupported sequence manifest")
+        if PARAMS.get("sequence_resume"):
+            if old.get("inputs") != inputs: raise RuntimeError("sequence inputs or settings changed; start a new manifest")
+            ledger = old
+    def publish():
+        tmp = manifest + ".tmp-" + str(os.getpid())
+        try:
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f: json.dump(ledger, f)
+            os.replace(tmp, manifest)
+        finally:
+            if os.path.exists(tmp): os.remove(tmp)
+    os.makedirs(os.path.dirname(manifest) or ".", exist_ok=True)
+    publish()
+    skipped = 0
+    sc.render.use_file_extension = False
+    for frame, path in zip(frames, files):
+        old = ledger["frames"].get(str(frame), {})
+        if PARAMS.get("sequence_resume") and old.get("path") == path and os.path.isfile(path) and os.path.getsize(path) > 0:
+            if old.get("bytes") == os.path.getsize(path) and old.get("sha256") == _sha256_file(path):
+                skipped += 1
+                continue
+        sc.frame_set(frame); sc.render.filepath = path
+        bpy.ops.render.render(write_still=True)
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0: raise RuntimeError("empty sequence frame: " + path)
+        ledger["frames"][str(frame)] = {"path": path, "bytes": os.path.getsize(path), "sha256": _sha256_file(path)}
+        publish()
+    if _sha256_file(source["path"]) != source["sha256"] or any(_sha256_file(p["path"]) != p["sha256"] for p in dependencies):
+        raise RuntimeError("sequence inputs changed during rendering; start a new manifest")
+    result["sequence"] = {"manifest": manifest, "rendered": len(frames) - skipped, "skipped": skipped}
+    return files
+`;
+
 commands.render = async (args, ctx) => {
   const { flags } = fdn.parseArgs(args, ['blend', 'out', 'frame', 'frames', 'fps', 'samples', 'res', 'engine', 'device', 'denoise', 'threads', 'batch', 'ext', 'accept', 'receipt', 'manifest', 'passes', 'seed', 'view-transform', ...COMMON_FLAGS]);
   const animation = !!flags.animation;
   const out = resolve(flags.out || join(process.cwd(), animation ? 'preview.mp4' : 'preview.png'));
+  const sequenceMode = !flags.batch && animation && flags.manifest !== undefined;
+  if (sequenceMode && /\.(mp4|mov|webm)$/i.test(out)) fail({ error: 'single-animation --manifest/--resume requires a PNG sequence target' }, ctx);
+  if (sequenceMode && (!flags.blend || flags.manifest === true || !String(flags.manifest).endsWith('.json'))) {
+    fail({ error: 'sequence manifests require --blend and --manifest <file.json>' }, ctx);
+  }
   let passes = null;
   if (flags.passes !== undefined) {
     passes = flags.passes === true ? [] : [...new Set(String(flags.passes).split(',').map(x => x.trim().toLowerCase()).filter(Boolean))];
@@ -1774,7 +1970,21 @@ commands.render = async (args, ctx) => {
     view_transform: typeof flags['view-transform'] === 'string' ? flags['view-transform'] : null,
     ...(passes ? { passes, pass_props: passes.map(x => RENDER_PASSES[x].prop) } : {}),
   };
-  if ((flags.resume || flags.manifest) && !flags.batch) fail({ error: '--manifest and --resume require --batch' }, ctx);
+  if ((flags.resume || flags.manifest) && !flags.batch && !sequenceMode) fail({ error: '--manifest and --resume require --batch or a PNG --animation with --manifest' }, ctx);
+  if (sequenceMode) {
+    try {
+      const source = fileProof(flags.blend);
+      const binary = blenderBin(flags);
+      const version = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
+      if (version.error || version.status !== 0) throw new Error('cannot identify Blender for sequence manifest');
+      const { resume, manifest, ...workFlags } = flags;
+      params.sequence_manifest = resolve(flags.manifest);
+      params.sequence_resume = !!flags.resume;
+      params.sequence_source = source;
+      params.sequence_signature = createHash('sha256').update(stableJson({ source, params: { ...params, sequence_resume: undefined, sequence_manifest: undefined },
+        flags: workFlags, binary, version: version.stdout, tool_version: PKG.version })).digest('hex');
+    } catch (e) { fail({ error: e.message }, ctx); }
+  }
   if (flags.accept === true) fail({ error: 'missing value for --accept' }, ctx);
   if (flags.accept !== undefined && !flags.batch) {
     const gate = runAcceptance(flags.accept, { blend: flags.blend, receipt: flags.receipt, flags });
@@ -1814,6 +2024,7 @@ if result["bytes"] <= 0: raise RuntimeError("render reported success but produce
 result["artifact"] = {"path": out, "kind": "image", "bytes": result["bytes"], "sha256": _sha256_file(out), "format": fmt}
 _meta(result, sc)`;
   const anim = `${SHA256_HELPER}${OUTPUT_FORMAT_HELPER}${SOURCE_DEPENDENCIES}${RENDER_SETUP}
+${SEQUENCE_RENDER_HELPER}
 import glob as _glob
 import hashlib as _hashlib
 if not any(o.type == "CAMERA" for o in sc.objects):
@@ -1844,12 +2055,15 @@ if video:
 else:
     prefix = out[:-4] + "_" if out.lower().endswith(".png") else os.path.join(out, "frame_")
     os.makedirs(os.path.dirname(prefix) or ".", exist_ok=True)
-    for f in _glob.glob(_glob.escape(prefix) + "*"): os.remove(f)
     _set_file_format(sc.render.image_settings, "PNG")
     sc.render.filepath = prefix
     _t = time.time()
-    bpy.ops.render.render(animation=True)
-    files = sorted(_glob.glob(_glob.escape(prefix) + "*"))
+    if PARAMS.get("sequence_manifest"):
+        files = _render_sequence(sc, prefix)
+    else:
+        for f in _glob.glob(_glob.escape(prefix) + "*"): os.remove(f)
+        bpy.ops.render.render(animation=True)
+        files = sorted(_glob.glob(_glob.escape(prefix) + "*"))
     if not files: raise RuntimeError("no frames produced")
     result["rendered"] = prefix + "####.png"
     result["files"] = [files[0], files[-1]]
@@ -1921,8 +2135,17 @@ _meta(result, sc)`;
 // Haven asset by id (model -> imported, hdri -> world environment, texture ->
 // wired PBR material). Reports what arrived so the agent can verify.
 commands.import = async (args, ctx) => {
-  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'type', 'res', 'maps', 'batch', 'strength', 'rotation', ...COMMON_FLAGS]);
+  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'type', 'res', 'maps', 'batch', 'strength', 'rotation', 'options', ...COMMON_FLAGS]);
   const src = positional[0];
+  let options = {};
+  try {
+    if (flags.options !== undefined) {
+      if (flags.options === true) throw new Error('missing value for --options');
+      const raw = String(flags.options);
+      options = JSON.parse(raw.startsWith('@') ? readFileSync(resolve(raw.slice(1)), 'utf8') : raw);
+      if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('--options must be a JSON object or @file.json');
+    }
+  } catch (e) { fail({ error: e.message }, ctx); }
   // World lighting for an HDRI: --strength (>= 0) and --rotation (degrees about Z).
   const world = {};
   if (flags.strength !== undefined) {
@@ -1937,7 +2160,7 @@ commands.import = async (args, ctx) => {
   }
   if (flags.batch) {
     const files = batchFiles(flags.batch, ctx);
-    const r = runBlender(MULTI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { files, allow_empty: !!flags['allow-empty'] }, flags });
+    const r = runBlender(MULTI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { files, options, allow_empty: !!flags['allow-empty'] }, flags });
     if (r.ok && r.result?.imported_batch?.failed > 0) {
       r.ok = false;
       r.error = `${r.result.imported_batch.failed} of ${r.result.imported_batch.total} file(s) failed to import`;
@@ -1957,9 +2180,10 @@ commands.import = async (args, ctx) => {
     catch (e) {
       fail({ error: e.message, hint: 'check the asset id on https://polyhaven.com, --type hdri|texture|model, --res 1k|2k|4k' }, ctx);
     }
+    if (dl.kind !== 'model' && flags.options !== undefined) fail({ error: '--options applies to model importers only' }, ctx);
     if (dl.kind !== 'hdri' && Object.keys(world).length) fail({ error: '--strength and --rotation apply to an HDRI import (.hdr, .exr or --type hdri)' }, ctx);
     const r = dl.kind === 'hdri' ? runBlender(HDRI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { path: dl.main, pack: !!flags.pack, ...world }, flags })
-      : dl.kind === 'model' ? runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: dl.main, pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags })
+      : dl.kind === 'model' ? runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: dl.main, options, pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags })
       : runBlender(TEXTURE_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { maps: dl.maps, material_name: assetId, pack: !!flags.pack }, flags });
     if (r.ok) r.result = { ...(r.result || {}), asset_id: assetId, asset_type: dl.kind, resolution: res,
       files: dl.files.length, cached: dl.cached, cache_dir: dl.cache_dir, provenance: dl.provenance,
@@ -1972,10 +2196,11 @@ commands.import = async (args, ctx) => {
   }
   const localExt = src.toLowerCase().split('.').pop();
   const hdri = flags.type === 'hdri' || ['hdr', 'exr'].includes(localExt);
+  if (hdri && flags.options !== undefined) fail({ error: '--options applies to model importers only' }, ctx);
   if (!hdri && Object.keys(world).length) fail({ error: '--strength and --rotation apply to an HDRI import (.hdr, .exr or --type hdri)' }, ctx);
   const r = hdri
     ? runBlender(HDRI_IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { path: resolve(src), pack: !!flags.pack, ...world }, flags })
-    : runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: resolve(src), pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags });
+    : runBlender(IMPORT_BODY, { blend: flags.blend, save: flags.save, params: { file: resolve(src), options, pack: !!flags.pack, allow_empty: !!flags['allow-empty'] }, flags });
   reply(r, ctx);
 };
 
@@ -2068,7 +2293,7 @@ commands.generate = async (args, ctx) => {
 // dimensions the target format actually carries, so STL is never accused of
 // losing materials it was never able to hold. --no-verify skips the readback,
 // --strict turns a degraded result into a non-zero exit.
-const EXPORT_BODY = `${FCURVES_HELPER}${SHA256_HELPER}${SOURCE_DEPENDENCIES}p = PARAMS["out"]; ext = p.lower().rsplit(".", 1)[-1]
+const EXPORT_BODY = `${OPERATOR_OPTIONS_HELPER}${FCURVES_HELPER}${SHA256_HELPER}${SOURCE_DEPENDENCIES}p = PARAMS["out"]; ext = p.lower().rsplit(".", 1)[-1]
 sel = bool(PARAMS.get("selected"))
 anim = PARAMS.get("animations") is not False
 os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
@@ -2168,30 +2393,10 @@ _scene_objs = [o for o in bpy.context.scene.objects if not sel or o.select_get()
 before = _census(_scene_objs)
 
 def _export(op, defaults):
-    props = op.get_rna_type().properties
     options = PARAMS.get("options") or {}
     reserved = {"filepath", "directory", "files", "check_existing", "export_format", "use_selection",
                 "export_selected_objects", "selected_objects_only", "export_animations", "bake_anim", "export_animation"}
-    validated = {}
-    for key, value in options.items():
-        if key in reserved: raise RuntimeError("export option is controlled by the CLI: " + key)
-        if key not in props or key == "rna_type": raise RuntimeError("unknown export option for this Blender/format: " + key)
-        prop = props[key]
-        def scalar(v):
-            if prop.type == "BOOLEAN": return isinstance(v, bool)
-            if prop.type == "INT": return type(v) is int and prop.hard_min <= v <= prop.hard_max
-            if prop.type == "FLOAT": return type(v) in (int, float) and math.isfinite(v) and prop.hard_min <= v <= prop.hard_max
-            if prop.type == "STRING": return isinstance(v, str)
-            if prop.type == "ENUM": return isinstance(v, str) and v in prop.enum_items.keys()
-            return False
-        if prop.type == "ENUM" and prop.is_enum_flag:
-            valid = isinstance(value, list) and all(scalar(v) for v in value)
-            value = set(value) if valid else value
-        elif prop.is_array:
-            valid = isinstance(value, list) and len(value) == prop.array_length and all(scalar(v) for v in value)
-        else: valid = scalar(value)
-        if not valid: raise RuntimeError("invalid type, range or enum value for export option: " + key)
-        validated[key] = value
+    validated = _operator_options(op, options, reserved, "export")
     state = op(**{**defaults, **validated})
     if "FINISHED" not in state: raise RuntimeError("export operator did not finish: " + str(state))
     result["export_options"] = options
@@ -2323,7 +2528,7 @@ commands.export = async (args, ctx) => {
 // has to penetrate by more than --tolerance on ALL THREE axes before it counts,
 // and the depth is reported so the agent can judge for itself. Findings are
 // tiered error/warn/info and --fail-on decides which tier is worth a non-zero exit.
-const VERIFY_BODY = `from mathutils import Vector
+const VERIFY_BODY = `${UNITS_HELPER}from mathutils import Vector
 import math as _m
 sc = bpy.context.scene
 tol = float(PARAMS.get("tolerance") or 0.001)
@@ -2461,13 +2666,33 @@ if cams and sc.camera:
         add("info", "off_camera_skipped", "frustum check unavailable: %s" % e)
 
 counts = {"error": 0, "warn": 0, "info": 0}
+physical = {}
+if PARAMS.get("min_size_m") is not None or PARAMS.get("max_size_m") is not None:
+    for o in meshes:
+        lo, hi = world_aabb(o)
+        size = max(hi[k] - lo[k] for k in range(3)) * sc.unit_settings.scale_length
+        if not _m.isfinite(size): continue
+        physical[o.name] = size
+        if PARAMS.get("min_size_m") is not None and size < PARAMS["min_size_m"]:
+            add("error", "physical_size_below_min", "largest world dimension is below the requested minimum", o.name, size_m=size, minimum_m=PARAMS["min_size_m"])
+        if PARAMS.get("max_size_m") is not None and size > PARAMS["max_size_m"]:
+            add("error", "physical_size_above_max", "largest world dimension is above the requested maximum", o.name, size_m=size, maximum_m=PARAMS["max_size_m"])
 for f in F: counts[f["severity"]] += 1
 result["verified"] = {"scene": sc.name, "objects": len(objs), "meshes": len(meshes),
+    "units": _unit_settings(sc), "physical_dimensions_m": physical,
     "tolerance": tol, "errors": counts["error"], "warnings": counts["warn"],
     "infos": counts["info"], "findings": F, "mesh": mesh_stats}`;
 
 commands.verify = async (args, ctx) => {
-  const { flags } = fdn.parseArgs(args, ['blend', 'tolerance', 'fail-on', ...COMMON_FLAGS]);
+  const { flags } = fdn.parseArgs(args, ['blend', 'tolerance', 'fail-on', 'min-size-m', 'max-size-m', ...COMMON_FLAGS]);
+  const sizes = {};
+  for (const [flag, key] of [['min-size-m', 'min_size_m'], ['max-size-m', 'max_size_m']]) {
+    if (flags[flag] === undefined) continue;
+    const n = Number(flags[flag]);
+    if (flags[flag] === true || !Number.isFinite(n) || n < 0) fail({ error: `--${flag} must be a finite non-negative number of metres` }, ctx);
+    sizes[key] = n;
+  }
+  if (sizes.min_size_m !== undefined && sizes.max_size_m !== undefined && sizes.min_size_m > sizes.max_size_m) fail({ error: 'minimum physical size exceeds maximum' }, ctx);
   const failOn = flags['fail-on'] || 'error';
   if (!['error', 'warn', 'none'].includes(failOn)) {
     fail({ error: `invalid --fail-on: ${failOn} (use error|warn|none)` }, ctx);
@@ -2475,7 +2700,7 @@ commands.verify = async (args, ctx) => {
   if (flags.tolerance !== undefined && !(Number(flags.tolerance) >= 0)) {
     fail({ error: `invalid --tolerance: ${flags.tolerance} (a non-negative number, e.g. 0.001)` }, ctx);
   }
-  const r = runBlender(VERIFY_BODY, { blend: flags.blend, params: { tolerance: flags.tolerance ?? null, no_mesh: !!flags['no-mesh'] }, flags });
+  const r = runBlender(VERIFY_BODY, { blend: flags.blend, params: { tolerance: flags.tolerance ?? null, no_mesh: !!flags['no-mesh'], ...sizes }, flags });
   const v = r?.result?.verified;
   if (r.ok && v && failOn !== 'none') {
     const bad = failOn === 'warn' ? v.errors + v.warnings : v.errors;
@@ -2885,20 +3110,30 @@ for op in PARAMS["ops"]:
     if not owner.keyframe_insert(data_path=attr, frame=frame):
         raise RuntimeError("keyframe_insert failed for %s.%s at frame %d" % (o.name, path, frame))
     interp = str(op.get("interp") or PARAMS.get("interp") or "").upper()
+    easing = str(op.get("easing") or PARAMS.get("easing") or "").upper().replace("-", "_")
+    if easing:
+        if easing not in bpy.types.Keyframe.bl_rna.properties["easing"].enum_items.keys():
+            raise RuntimeError("--easing must be auto|ease_in|ease_out|ease_in_out")
+        if not interp: interp = "SINE"
+        if interp in ("LINEAR", "BEZIER", "CONSTANT"):
+            raise RuntimeError("--easing needs an easing interpolation such as sine, quad or cubic")
     if interp:
-        if interp not in ("LINEAR", "BEZIER", "CONSTANT"): raise RuntimeError("--interp must be linear|bezier|constant")
+        if interp not in bpy.types.Keyframe.bl_rna.properties["interpolation"].enum_items.keys():
+            raise RuntimeError("--interp is not supported by this Blender")
         holder = owner if hasattr(owner, "animation_data") else o
         fc_path = attr if holder is owner and owner is not o else path
         for fc in _fcurves(holder):
             if fc.data_path == fc_path:
                 for kp in fc.keyframe_points:
-                    if abs(kp.co.x - frame) < 1e-6: kp.interpolation = interp
+                    if abs(kp.co.x - frame) < 1e-6:
+                        kp.interpolation = interp
+                        if easing: kp.easing = easing
     if extend:
         if frame > sc.frame_end: sc.frame_end = frame; result["frame_end_extended"] = frame
         if frame < sc.frame_start: sc.frame_start = frame; result["frame_start_extended"] = frame
     if o.name not in touched: touched.append(o.name)
     cur = getattr(owner, attr)
-    keyed.append({"object": o.name, "prop": path, "frame": frame,
+    keyed.append({"object": o.name, "prop": path, "frame": frame, "interpolation": interp or None, "easing": easing or None,
         "value": [round(float(v), 4) for v in cur] if hasattr(cur, "__len__") else round(float(cur), 4)})
 result["keyed"] = keyed
 def _summary(o):
@@ -2996,22 +3231,24 @@ commands.add = async (args, ctx) => {
 };
 
 commands.keyframe = async (args, ctx) => {
-  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'prop', 'frame', 'value', 'interp', 'json', ...COMMON_FLAGS]);
-  const usage = 'blender-cli keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z] [--interp linear|bezier|constant] [--no-extend] [--blend f] [--save f]   |   keyframe --json \'[{"object":"Cube","prop":"location","frame":1,"value":[0,0,0]}, ...]\'';
+  const { flags, positional } = fdn.parseArgs(args, ['blend', 'save', 'prop', 'frame', 'value', 'interp', 'easing', 'json', ...COMMON_FLAGS]);
+  const usage = 'blender-cli keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z] [--interp linear|bezier|constant|sine|quad|...] [--easing auto|ease_in|ease_out|ease_in_out] [--no-extend] [--blend f] [--save f]   |   keyframe --json \'[{"object":"Cube","prop":"location","frame":1,"value":[0,0,0]}, ...]\'';
   let ops;
   try {
     if (flags.json !== undefined) ops = parseJsonOps(flags.json, 'keyframe');
     else {
       if (!positional[0]) throw new Error('missing object name');
       if (flags.frame === undefined) throw new Error('missing --frame');
-      ops = [{ object: positional[0], prop: flags.prop, frame: flags.frame, value: flags.value, interp: flags.interp }];
+      ops = [{ object: positional[0], prop: flags.prop, frame: flags.frame, value: flags.value, interp: flags.interp, easing: flags.easing }];
     }
     for (const op of ops) {
       if (!op.object) throw new Error('every keyframe needs an object name');
       if (op.frame === undefined || op.frame === true || !Number.isInteger(Number(op.frame))) throw new Error(`invalid frame: ${op.frame} (an integer)`);
     }
   } catch (e) { fail({ error: e.message, usage }, ctx); }
-  const params = { ops, extend: !flags['no-extend'], interp: typeof flags.interp === 'string' ? flags.interp : null };
+  if (flags.easing === true) fail({ error: 'missing value for --easing' }, ctx);
+  const params = { ops, extend: !flags['no-extend'], interp: typeof flags.interp === 'string' ? flags.interp : null,
+    easing: typeof flags.easing === 'string' ? flags.easing : null };
   const r = runBlender(KEYFRAME_BODY, { blend: flags.blend, save: flags.save, params, flags });
   reply(r, ctx);
 };
@@ -3190,6 +3427,12 @@ const COMMON_SPEC_FLAGS = [
 const BLEND_FLAGS = [FL('blend', 'path', 'the .blend to load (else an empty scene)'), FL('save', 'path', 'write the resulting .blend; a replaced file is kept as .blend1'), FL('no-backup', null, 'with --save: do not keep the replaced file as .blend1')];
 const DIFF_FLAG = FL('diff', null, 'report the objects and scene settings the command changed');
 const COMMAND_SPECS = [
+  { name: 'api', effects: ['read'], usage: 'blender-cli api operator <module.name> [--limit N]',
+    flags: [FL('limit', 'N', 'maximum properties returned, 1..500; default 100')],
+    summary: 'Inspect live operator parameter types, defaults, ranges and available static enum items without invoking the operator.' },
+  { name: 'compare-image', effects: ['read'], usage: 'blender-cli compare-image <actual> <reference> [--max-rmse N]',
+    flags: [FL('max-rmse', 'N', 'maximum RGBA RMSE; default 0 requires identical decoded pixels')],
+    summary: 'Compare equal-size images using decoded pixel MAE, RMSE, maximum error and changed pixel count. Numeric comparison, without a perceptual or semantic equivalence claim.' },
   { name: 'diff', effects: ['read'], usage: 'blender-cli diff <before.blend> <after.blend> [--frame N] [--tolerance N] [--fail-on-change]',
     flags: [FL('frame', 'N', 'compare both scenes at this frame'), FL('tolerance', 'N', 'transform/bounds comparison tolerance, default 0.000001'), FL('fail-on-change', null, 'exit 1 when compared state differs')],
     summary: 'Read-only comparison of object names, hierarchy, transforms, evaluated geometry, bounds, material assignments and scene settings.' },
@@ -3202,10 +3445,10 @@ const COMMAND_SPECS = [
     summary: 'Locate Blender, verify headless bpy, report version support, import/export formats, engines, GPU devices, enabled add-ons and API generation. Run first.' },
   { name: 'new', effects: ['files'], usage: 'blender-cli new <name> [--save f.blend]', flags: [FL('save', 'path', 'where to write (default ./<name>.blend)')],
     summary: 'Scaffold a clean project (camera + key light + 1080p) and save it.' },
-  { name: 'exec', effects: ['code', 'scene'], usage: 'blender-cli exec "<bpy>" [--blend f] [--save f] [--check] [--safe] [--unsafe] [--expect-sha256 hex] [--diff] [--detach]',
-    flags: [...BLEND_FLAGS, FL('check', null, 'compile + flag risky calls + version-specific API drift + code_sha256, execute nothing'), FL('safe', null, 'refuse code that trips the AST gate; imports resolve against an allowlist'), FL('unsafe', null, 'override BLENDER_CLI_SAFE=1'), FL('expect-sha256', 'hex', 'run only if the code hashes to this value (from --check)'), DIFF_FLAG, FL('detach', null, 'run as a background job; poll with job status')],
+  { name: 'exec', effects: ['code', 'scene'], usage: 'blender-cli exec "<bpy>" [--blend f] [--save f] [--check] [--safe] [--unsafe] [--expect-sha256 hex] [--expect-blend-sha256 hex] [--journal file.jsonl] [--diff] [--detach]',
+    flags: [...BLEND_FLAGS, FL('check', null, 'compile + flag risky calls + version-specific API drift + code_sha256, execute nothing'), FL('safe', null, 'refuse code that trips the AST gate; imports resolve against an allowlist'), FL('unsafe', null, 'override BLENDER_CLI_SAFE=1'), FL('expect-sha256', 'hex', 'run only if the code hashes to this value (from --check)'), FL('expect-blend-sha256', 'hex', 'check the input scene hash before launch; requires --blend'), FL('journal', 'path.jsonl', 'append code/input/output hashes and outcome for synchronous execution; no code or logs'), DIFF_FLAG, FL('detach', null, 'run as a background job; poll with job status')],
     summary: 'Run agent-authored bpy; keys set on result come back as JSON. A failure on a known API move carries api_drift hints; --expect-sha256 binds a run to reviewed code.' },
-  { name: 'run', effects: ['code', 'scene'], usage: 'blender-cli run <script.py> [--blend f] [--save f] [--check] [--safe] [--unsafe] [--expect-sha256 hex] [--diff] [--detach]', flags: [...BLEND_FLAGS, FL('check', null, 'as exec'), FL('safe', null, 'as exec'), FL('unsafe', null, 'as exec'), FL('expect-sha256', 'hex', 'as exec'), DIFF_FLAG, FL('detach', null, 'as exec')],
+  { name: 'run', effects: ['code', 'scene'], usage: 'blender-cli run <script.py> [--blend f] [--save f] [--check] [--safe] [--unsafe] [--expect-sha256 hex] [--expect-blend-sha256 hex] [--journal file.jsonl] [--diff] [--detach]', flags: [...BLEND_FLAGS, FL('check', null, 'as exec'), FL('safe', null, 'as exec'), FL('unsafe', null, 'as exec'), FL('expect-sha256', 'hex', 'as exec'), FL('expect-blend-sha256', 'hex', 'as exec'), FL('journal', 'path.jsonl', 'as exec'), DIFF_FLAG, FL('detach', null, 'as exec')],
     summary: 'Same as exec, from a .py file.' },
   { name: 'scene', effects: ['read'], usage: 'blender-cli scene [--blend f]', flags: [BLEND_FLAGS[0]],
     summary: 'Dump objects (transforms, F-curve and keyframe counts), frame range, engine, resolution, materials, cameras and lights as JSON.' },
@@ -3215,8 +3458,8 @@ const COMMAND_SPECS = [
   { name: 'camera', effects: ['read'], usage: 'blender-cli camera [name] [--blend f] [--frame N]',
     flags: [BLEND_FLAGS[0], FL('frame', 'N', 'frame at which to evaluate an animated camera')],
     summary: 'Report camera intrinsics K, Blender and OpenCV extrinsics, pixel/sensor metadata, coordinate convention and a principal-point reprojection check.' },
-  { name: 'verify', effects: ['read'], usage: 'blender-cli verify [--blend f] [--tolerance 0.001] [--fail-on error|warn|none] [--no-mesh]',
-    flags: [BLEND_FLAGS[0], FL('tolerance', 'units', 'overlap depth that counts'), FL('fail-on', 'tier', 'which finding tier makes exit 1 (default error)'), FL('no-mesh', null, 'skip the per-mesh bmesh pass')],
+  { name: 'verify', effects: ['read'], usage: 'blender-cli verify [--blend f] [--tolerance 0.001] [--fail-on error|warn|none] [--no-mesh] [--min-size-m N] [--max-size-m N]',
+    flags: [BLEND_FLAGS[0], FL('tolerance', 'units', 'overlap depth that counts'), FL('fail-on', 'tier', 'which finding tier makes exit 1 (default error)'), FL('no-mesh', null, 'skip the per-mesh bmesh pass'), FL('min-size-m', 'N', 'minimum largest mesh world dimension in metres'), FL('max-size-m', 'N', 'maximum largest mesh world dimension in metres')],
     summary: 'Lint the scene: missing camera, empty meshes, bad transforms, real overlaps, off-camera objects, plus mesh health (loose geometry, non-manifold, zero-area faces, winding, convex colliders, modifier order).' },
   { name: 'snapshot', effects: ['files'], usage: 'blender-cli snapshot [--blend f] --out sheet.png [--views front,right,top,persp] [--res 512x384] [--shading random|material|solid] [--frame N]',
     flags: [BLEND_FLAGS[0], FL('out', 'path', 'PNG contact sheet to write'), FL('views', 'list', 'front back right left top bottom persp'), FL('res', 'WxH', 'tile size'), FL('shading', 'mode', 'random | material | solid'), FL('frame', 'N', 'frame to snapshot'), FL('bg', '0..1', 'sheet background grey')],
@@ -3227,14 +3470,14 @@ const COMMAND_SPECS = [
   { name: 'add', effects: ['scene'], usage: 'blender-cli add <kind> [--name N] [--at x,y,z] [--rot x,y,z] [--size N] [--scale x,y,z] [--look-at x,y,z] [--type T] [--energy N] [--color c] [--text T] [--lens mm] [--blend f] [--save f] | add --json "[...]"',
     flags: [...BLEND_FLAGS, FL('name', 'N', 'object name'), FL('at', 'x,y,z', 'location'), FL('rot', 'x,y,z', 'rotation in degrees'), FL('size', 'N', 'primitive size'), FL('scale', 'x,y,z', 'scale'), FL('look-at', 'x,y,z', 'aim a camera or light at this point'), FL('type', 'T', 'light type: sun | point | spot | area'), FL('energy', 'N', 'light power'), FL('color', 'r,g,b|#hex', 'light or object colour'), FL('text', 'T', 'body of a text object'), FL('lens', 'mm', 'camera focal length'), FL('json', 'list', 'batch of ops in one launch: [{"what":"cube","name":"A","at":[0,0,1]}]'), DIFF_FLAG],
     summary: 'Add a primitive (cube sphere icosphere plane cylinder cone torus monkey), camera, light, empty or text by name, in one Blender launch; returns the resulting objects.' },
-  { name: 'keyframe', effects: ['scene'], usage: 'blender-cli keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z] [--interp linear|bezier|constant] [--no-extend] [--blend f] [--save f] | keyframe --json "[...]"',
-    flags: [...BLEND_FLAGS, FL('frame', 'N', 'frame to key'), FL('prop', 'name', 'location | rotation | scale | a data path (default location)'), FL('value', 'x,y,z', 'value to set before keying'), FL('interp', 'mode', 'linear | bezier | constant'), FL('json', 'list', 'batch of keys in one launch'), FL('no-extend', null, 'do not grow the scene frame range to the keyed frame'), DIFF_FLAG],
+  { name: 'keyframe', effects: ['scene'], usage: 'blender-cli keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z] [--interp linear|bezier|constant|sine|quad|...] [--easing auto|ease_in|ease_out|ease_in_out] [--no-extend] [--blend f] [--save f] | keyframe --json "[...]"',
+    flags: [...BLEND_FLAGS, FL('frame', 'N', 'frame to key'), FL('prop', 'name', 'location | rotation | scale | a data path (default location)'), FL('value', 'x,y,z', 'value to set before keying'), FL('interp', 'mode', 'live Blender interpolation: linear, bezier, constant, sine, quad, cubic, ...'), FL('easing', 'mode', 'auto | ease_in | ease_out | ease_in_out; defaults interpolation to sine'), FL('json', 'list', 'batch of keys in one launch'), FL('no-extend', null, 'do not grow the scene frame range to the keyed frame'), DIFF_FLAG],
     summary: 'Set a property and insert a keyframe on a named object (rotation in degrees); works on both legacy and slotted actions; returns per-object keyframe counts.' },
   { name: 'material', effects: ['scene'], usage: 'blender-cli material <object> [--name M] [--color r,g,b|#hex] [--roughness 0..1] [--metallic 0..1] [--alpha 0..1] [--emission r,g,b|#hex] [--emission-strength N] [--blend f] [--save f]',
     flags: [...BLEND_FLAGS, FL('name', 'M', 'material name (created if missing)'), FL('color', 'r,g,b|#hex', 'base colour'), FL('roughness', '0..1', 'roughness'), FL('metallic', '0..1', 'metallic'), FL('alpha', '0..1', 'alpha'), FL('emission', 'r,g,b|#hex', 'emission colour'), FL('emission-strength', 'N', 'emission strength'), DIFF_FLAG],
     summary: 'Create or update a Principled BSDF material and assign it to a named object, using the 4.0+ socket names with fallbacks.' },
-  { name: 'import', effects: ['scene', 'network'], usage: 'blender-cli import <file | polyhaven:id> [--blend f] [--save f] [--type hdri|texture|model] [--res 1k|2k|4k] [--maps a,b] [--pack] [--strength N] [--rotation deg] | import --batch "assets/*.glb"',
-    flags: [...BLEND_FLAGS, FL('type', 'kind', 'Poly Haven asset kind'), FL('res', 'res', 'Poly Haven resolution'), FL('maps', 'a,b', 'download only matching texture maps'), FL('pack', null, 'pack downloaded images into the saved .blend'), FL('strength', 'N', 'HDRI: world light strength (default 1)'), FL('rotation', 'deg', 'HDRI: turn the environment about Z'), FL('batch', 'glob', 'gather many files into one scene'), FL('allow-empty', null, 'accept a file that adds no objects'), DIFF_FLAG],
+  { name: 'import', effects: ['scene', 'network'], usage: 'blender-cli import <file | polyhaven:id> [--blend f] [--save f] [--type hdri|texture|model] [--res 1k|2k|4k] [--maps a,b] [--options json|@file] [--pack] [--strength N] [--rotation deg] | import --batch "assets/*.glb"',
+    flags: [...BLEND_FLAGS, FL('options', 'json|@file', 'model importer options validated against live operator RNA'), FL('type', 'kind', 'Poly Haven asset kind'), FL('res', 'res', 'Poly Haven resolution'), FL('maps', 'a,b', 'download only matching texture maps'), FL('pack', null, 'pack downloaded images into the saved .blend'), FL('strength', 'N', 'HDRI: world light strength (default 1)'), FL('rotation', 'deg', 'HDRI: turn the environment about Z'), FL('batch', 'glob', 'gather many files into one scene'), FL('allow-empty', null, 'accept a file that adds no objects'), DIFF_FLAG],
     summary: 'Import local assets or fetch Poly Haven assets; reports the arrived objects with their parents and roots, armatures and actions, and fails when an import adds nothing. An HDRI becomes the world, with optional strength and rotation.' },
   { name: 'generate', effects: ['network', 'files', 'scene'], usage: 'blender-cli generate "<prompt>" | generate --image ref.png [--out f.glb] [--import] [--pack] [--allow-empty] [--blend f] [--save f] [--wait sec] [--backend meshy]',
     flags: [...BLEND_FLAGS, FL('out', 'path', 'GLB to write'), FL('import', null, 'import the result into the scene'), FL('pack', null, 'with --import: pack images into the saved .blend'), FL('allow-empty', null, 'with --import: accept a file that adds no objects'), FL('wait', 'sec', 'polling budget'), FL('image', 'path', 'image-to-3D reference'), FL('backend', 'name', 'generation backend (meshy)')],
@@ -3243,7 +3486,7 @@ const COMMAND_SPECS = [
     flags: [BLEND_FLAGS[0], FL('selected', null, 'selected objects only'), FL('no-verify', null, 'skip the readback census'), FL('strict', null, 'degraded fidelity is exit 1'), FL('max-bytes', 'N', 'fail when everything the export wrote is larger than N bytes'), FL('animations', 'on|off', 'write animation (default on)'), FL('batch', 'glob', 'one export per .blend'), FL('format', 'ext', 'batch output format'), FL('options', 'json|@file', 'format-specific options validated against live operator RNA'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],
     summary: 'Write the scene out, hash it, read it back and report format-aware fidelity across geometry, material slots, UVs, colour-channel variance, shape keys and animation.' },
   { name: 'render', effects: ['files', 'process'], usage: 'blender-cli render [--blend f] --out p.png [--frame N] [--res WxH] [--engine E] [--device auto|cpu|cuda|optix|metal|hip|oneapi] [--threads N] [--samples N] [--denoise on|off] [--seed N] [--view-transform T] [--passes z,normal,...] [--detach] | render --animation --out clip.mp4 [--frames 1..48] [--fps 24] | render --batch "shots/*.blend" --out dir/',
-    flags: [BLEND_FLAGS[0], FL('out', 'path', 'image, video or sequence target'), FL('animation', null, 'render the frame range'), FL('frames', 'a..b', 'frame range'), FL('frame', 'N', 'still frame'), FL('res', 'WxH', 'output resolution'), FL('fps', 'N', 'animation frame rate'), FL('engine', 'name', 'cycles | eevee | workbench'), FL('device', 'name', 'auto picks the best GPU backend, else cpu'), FL('threads', 'N', 'fixed CPU thread count'), FL('samples', 'N', 'render samples'), FL('denoise', 'on|off', 'Cycles denoising'), FL('seed', 'N', 'Cycles noise seed; the same seed, samples and device give the same image'), FL('view-transform', 'name', 'colour view transform for this render (Standard, AgX, Filmic, ...); results report color_management'), FL('passes', 'a,b', 'still to a multilayer .exr with these passes, read back from the file: z mist normal position uv vector object_index material_index ao emission environment diffuse_color glossy_color'), FL('accept', 'spec', 'block unless the acceptance spec passes'), FL('receipt', 'path', 'acceptance receipt path'), FL('detach', null, 'background job; poll with job status'), FL('batch', 'glob', 'one render per .blend'), FL('ext', 'ext', 'batch output extension'), FL('manifest', 'path', 'save batch progress and artifact proofs'), FL('resume', null, 'skip matching successful manifest entries')],
+    flags: [BLEND_FLAGS[0], FL('out', 'path', 'image, video or sequence target'), FL('animation', null, 'render the frame range'), FL('frames', 'a..b', 'frame range'), FL('frame', 'N', 'still frame'), FL('res', 'WxH', 'output resolution'), FL('fps', 'N', 'animation frame rate'), FL('engine', 'name', 'cycles | eevee | workbench'), FL('device', 'name', 'auto picks the best GPU backend, else cpu'), FL('threads', 'N', 'fixed CPU thread count'), FL('samples', 'N', 'render samples'), FL('denoise', 'on|off', 'Cycles denoising'), FL('seed', 'N', 'Cycles noise seed; the same seed, samples and device give the same image'), FL('view-transform', 'name', 'colour view transform for this render (Standard, AgX, Filmic, ...); results report color_management'), FL('passes', 'a,b', 'still to a multilayer .exr with these passes, read back from the file: z mist normal position uv vector object_index material_index ao emission environment diffuse_color glossy_color'), FL('accept', 'spec', 'block unless the acceptance spec passes'), FL('receipt', 'path', 'acceptance receipt path'), FL('detach', null, 'background job; poll with job status'), FL('batch', 'glob', 'one render per .blend'), FL('ext', 'ext', 'batch output extension'), FL('manifest', 'path', 'batch progress or per-frame PNG animation proofs; single animations require --blend'), FL('resume', null, 'skip matching batch items or verified PNG frames')],
     summary: 'Render a still, video or sequence with non-empty artifact proof, SHA-256, actual format/codec metadata, and an optional fail-closed acceptance gate.' },
   { name: 'job', effects: ['process'], usage: 'blender-cli job list | status <id> | wait <id> [--timeout sec] [--poll sec] [--stall-after sec] | cancel <id>',
     flags: [FL('timeout', 'sec', 'wait: give up (job keeps running)'), FL('poll', 'sec', 'wait: poll interval'), FL('stall-after', 'sec', 'wait: give up when Blender has written no output for this long')],
@@ -3383,17 +3626,19 @@ Usage: blender-cli <command> [args] [--blender <path>] [--timeout <sec>] [--addo
   doctor                       find Blender, verify headless bpy, report version support,
                                formats, engines, GPU devices, enabled add-ons, API generation   <-- run this first
   new <name> [--save f.blend]  scaffold a clean project (camera + key light + 1080p)
-  exec "<bpy>"  [--blend f] [--save f] [--check] [--safe] [--expect-sha256 hex] [--diff] [--detach]
+  exec "<bpy>"  [--blend f] [--save f] [--check] [--safe] [--expect-sha256 hex] [--expect-blend-sha256 hex] [--journal file.jsonl] [--diff] [--detach]
                                run agent-authored bpy; result[...] keys -> JSON back
   run <script.py> [...]        same, from a .py file
   diff <before.blend> <after.blend> [--frame N] [--tolerance N] [--fail-on-change]
   assets search [query] [--type hdri|texture|model] [--category name]
   receipt verify <receipt.json>
+  compare-image <actual> <reference> [--max-rmse N]  numeric RGBA image comparison
+  api operator <module.name> [--limit N]            inspect live Blender operator parameters
   scene [--blend f]            dump objects / frame range / engine / materials / keyframes as JSON
   nodes find [--kind geometry|shader|compositor|all] [--search pattern] [--limit N]
   nodes inspect [--group pattern] [--blend f]        discover types or inspect a bounded node graph
   camera [name] [--blend f] [--frame N]              K matrix + Blender/OpenCV extrinsics and reprojection check
-  verify [--blend f] [--tolerance 0.001] [--fail-on error|warn|none] [--no-mesh]
+  verify [--blend f] [--tolerance 0.001] [--fail-on error|warn|none] [--no-mesh] [--min-size-m N] [--max-size-m N]
                                lint the scene before you spend a render on it: missing camera,
                                empty meshes, NaN/degenerate transforms, unapplied non-uniform
                                scale, off-camera objects, real (not merely touching) overlaps,
@@ -3410,7 +3655,7 @@ Usage: blender-cli <command> [args] [--blender <path>] [--timeout <sec>] [--addo
       [--type sun|point|spot|area] [--energy N] [--color r,g,b] [--text "..."] [--blend f] [--save f]
   add --json '[{"what":"cube","name":"A","at":[0,0,1]}, ...]'   many objects in ONE launch
   keyframe <object> --frame N [--prop location|rotation|scale|<data.path>] [--value x,y,z]
-      [--interp linear|bezier|constant] [--no-extend] [--blend f] [--save f]   (rotation in degrees)
+      [--interp linear|bezier|constant|sine|quad|...] [--easing auto|ease_in|ease_out|ease_in_out] [--no-extend] [--blend f] [--save f]   (rotation in degrees)
   keyframe --json '[{"object":"A","prop":"location","frame":1,"value":[0,0,0]}, ...]'
   material <object> [--name M] [--color r,g,b|#hex] [--roughness x] [--metallic x] [--alpha x]
       [--emission r,g,b] [--emission-strength x] [--blend f] [--save f]

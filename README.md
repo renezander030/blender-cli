@@ -16,6 +16,18 @@
 npm install -g blender-cli && blender-cli doctor
 ```
 
+## New in v0.10.0
+
+- Safe mode refuses external image-editor and animation-player access.
+- Model imports accept RNA-validated `--options '{"global_scale":0.1}'` or `--options @import.json`, for single files and batches.
+- A single PNG animation can use `--manifest frames.json` and `--resume`. Completed frame hashes, source, dependencies and settings must match; corrupt frames render again. Use one writer per manifest. A saved `--blend` is required; videos and movie/tiled/sequence-image dependencies are unsupported.
+- `compare-image actual.png reference.png --max-rmse 0.01` reports decoded RGBA RMSE, MAE, maximum error and changed pixels. The default threshold is zero. This measures numeric differences; colour spaces are reported so the caller can interpret them.
+- `scene` and `verify` report scene unit settings. `verify --min-size-m 0.01 --max-size-m 5` checks each mesh's largest world dimension in metres.
+- `api operator wm.obj_import` reads live parameter types, defaults, ranges and static enum items without invoking the operator.
+- `keyframe --interp sine --easing ease_in_out` controls easing; `--easing` alone selects sine interpolation. JSON keys can set their own easing.
+- Synchronous `exec` and `run` accept `--journal history.jsonl`. Each executed attempt appends code and artifact hashes and its outcome, omitting code contents, result values, errors and environment. Preflight refusals are excluded. Keep one writer per journal; a write failure after execution reports an error and retains the scene result.
+- `exec/run --check --blend scene.blend` report `blend_sha256`; `--expect-blend-sha256 <hash>` checks it before launch, alongside `--expect-sha256` for code. This check does not lock the scene against a concurrent editor.
+
 ## New in v0.9.0
 
 Nine additions for reproducible, reviewable runs. The 129-check suite passes on Blender 4.3.2 and 5.2.0 LTS:
